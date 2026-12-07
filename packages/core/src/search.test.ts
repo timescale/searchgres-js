@@ -222,155 +222,62 @@ test("rejects an inverted temporal range", async () => {
   });
 });
 
-// Shaped like a postgres.js fragment; validation never executes it.
-const on = Object.assign(Promise.resolve(), { strings: [""] });
-
-async function rejectsJoin(join: unknown, pattern?: RegExp): Promise<void> {
-  await assert.rejects(
-    () => fakeIndex().searchWithJoin({}, join as never),
-    (error) => {
-      assert.ok(error instanceof InvalidInputError);
-      if (pattern) {
-        assert.match(error.message, pattern);
-      }
-      return true;
-    },
-  );
-}
-
-test("search does not take a join; searchWithJoin validates its options too", async () => {
-  await rejects({ join: { table: "app.doc", on, columns: ["title"] } });
-  await assert.rejects(
-    () =>
-      fakeIndex().searchWithJoin(
-        { limit: 0 } as never,
-        { table: "app.doc", on, columns: ["title"] } as never,
-      ),
-    InvalidInputError,
-  );
-});
-
-test("rejects a join whose condition is not a postgres.js fragment", async () => {
-  await rejectsJoin(
-    { table: "app.doc", on: "joined.id = hit.name", columns: ["title"] },
-    /join\.on: expected a postgres\.js fragment/,
-  );
-  await rejectsJoin({ table: "app.doc", columns: ["title"] });
-  await rejectsJoin({ table: "", on, columns: ["title"] });
-  await rejectsJoin(undefined);
-});
-
-test("a join requires columns that are named, unqualified, and unique", async () => {
-  await rejectsJoin({ table: "app.doc", on });
-  await rejectsJoin({ table: "app.doc", on, columns: [] });
-  await rejectsJoin({ table: "app.doc", on, columns: [""] });
-  await rejectsJoin({ table: "app.doc", on, columns: ["a", "a"] });
-  await rejectsJoin(
-    { table: "app.doc", on, columns: ["hit.content"] },
-    /join\.columns\.0: expected a column name without a table qualifier/,
-  );
-});
-
-test("rejects a joined column named like a search result field", async () => {
-  for (const column of [
-    "id",
-    "content",
-    "meta",
-    "tree",
-    "temporal",
-    "name",
-    "has_embedding",
-    "hasEmbedding",
-    "version",
-    "version_hash",
-    "versionHash",
-    "created_at",
-    "createdAt",
-    "updated_at",
-    "updatedAt",
-    "score",
+test("searchFragment validates options like search, before any SQL", async () => {
+  for (const options of [
+    { semantic: "hello", vector: [1, 0, 0, 0] },
+    { fulltext: "hello", order: "asc" },
+    { filter: { regexp: "throttl" } },
+    { limit: 0 },
+    { unknownOption: true },
   ]) {
-    await rejectsJoin(
-      { table: "app.doc", on, columns: ["title", column] },
-      /join\.columns\.1: a joined column may not share a name with a search result field/,
+    await assert.rejects(
+      () => fakeIndex().searchFragment(options as never),
+      InvalidInputError,
     );
   }
+  await assert.rejects(
+    () => fakeIndex().searchFragment({ vector: [1, 0] }),
+    /dimension/i,
+  );
 });
 
-test("an invalid join is rejected before the semantic text is embedded", async () => {
-  // Records every use of the embedding model: a semantic search reaches it
-  // only after validation, so an invalid join must leave it untouched.
-  const used: PropertyKey[] = [];
-  const embedding = new Proxy(
-    {},
-    {
-      get(_target, key) {
-        used.push(key);
-        return () => Promise.reject(new Error("embedding model was used"));
-      },
-    },
-  );
+test("searchFragment returns a lazy fragment and runs nothing", async () => {
+  // A postgres.js fragment is a thenable query object. This stand-in records
+  // whether anything awaits it: searchFragment must hand it back untouched.
+  let executed = 0;
+  const fragment = () => {
+    const query = Promise.resolve([]) as Promise<never[]> & {
+      strings: string[];
+    };
+    query.strings = [""];
+    // biome-ignore lint/suspicious/noThenProperty: models the driver's thenable
+    query.then = (() => {
+      executed++;
+      return Promise.resolve([]);
+    }) as never;
+    return query;
+  };
+  const sql = Object.assign(() => fragment(), {
+    json: (value: unknown) => value,
+  });
   const index = new Index({
-    sql: (() => {
-      throw new Error("sql should not be called for invalid input");
-    }) as never,
+    sql: sql as never,
     schema: "sgtest_validation",
     vectorType: "halfvec",
     dimensions: 4,
     vectorIndex: "hnsw",
-    embedding: embedding as never,
+    embedding: {} as never,
     truncate: noTruncation,
   });
-  await assert.rejects(
-    () =>
-      index.searchWithJoin({ semantic: "hello" }, {
-        table: "app.doc",
-        on,
-        columns: ["id"],
-      } as never),
-    InvalidInputError,
-  );
-  assert.deepEqual(used, []);
-});
 
-test("a join selects at most 100 columns", async () => {
-  const columns = (count: number) =>
-    Array.from({ length: count }, (_, i) => `c${i}`);
-  await rejectsJoin(
-    { table: "app.doc", on, columns: columns(101) },
-    /join\.columns: Too big: expected array to have <=100 items/,
+  const search = await index.searchFragment({
+    fulltext: "hello",
+    vector: [1, 0, 0, 0],
+    filter: { tree: "docs" },
+  });
+  assert.deepEqual(Object.keys(search), ["hits"]);
+  assert.ok(
+    Array.isArray((search.hits as unknown as { strings: unknown }).strings),
   );
-  // 100 columns pass validation and reach the (fake, throwing) sql.
-  await assert.rejects(
-    () =>
-      fakeIndex().searchWithJoin({}, {
-        table: "app.doc",
-        on,
-        columns: columns(100),
-      } as never),
-    /sql should not be called/,
-  );
-});
-
-test("a join type is left or inner", async () => {
-  for (const type of ["right", "full", "cross", ""]) {
-    await rejectsJoin(
-      { table: "app.doc", on, type, columns: ["title"] },
-      /join\.type: Invalid option/,
-    );
-  }
-});
-
-test("a join rejects unknown keys", async () => {
-  await rejectsJoin(
-    { table: "app.doc", on, columns: ["title"], where: "true" },
-    /join: Unrecognized key: "where"/,
-  );
-});
-
-test("rejects a joined column named __proto__", async () => {
-  await rejectsJoin(
-    { table: "app.doc", on, columns: ["title", "__proto__"] },
-    /join\.columns\.1: a joined column may not be named __proto__/,
-  );
+  assert.equal(executed, 0);
 });

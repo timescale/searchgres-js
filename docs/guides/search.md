@@ -221,74 +221,55 @@ defaults to `"desc"`.
 
 ## Join hits with your own tables
 
-When the rest of each row lives in another table, `searchWithJoin()` searches
-and reads it in the same statement. It takes the same options as `search()`,
-then the join. The columns you name are added to each hit:
+`search()` returns records. When the rest of each row lives in another table,
+`searchFragment()` prepares the same search for your own SQL. It takes the
+options of `search()`, validates them, normalizes the filter, embeds
+`semantic` text, and returns `{ hits }` without running anything:
 
 ```ts
-type Doc = { title: string; url: string; published_at: Date };
+const search = await index.searchFragment({
+  semantic: userQuestion,
+  fulltext: userQuestion,
+  limit: 20,
+});
 
-const hits = await index.searchWithJoin<Doc>(
-  {
-    semantic: userQuestion,
-    fulltext: userQuestion,
-    filter: { tree: "docs.api" },
-    limit: 20,
-  },
-  {
-    table: "app.document",
-    on: sql`joined.id = (hit.meta->>'document_id')::bigint`,
-    columns: ["title", "url", "published_at"],
-  },
-);
-
-for (const hit of hits) {
-  console.log(hit.score, hit.content, hit.title, hit.url);
-}
+const rows = await sql`
+  select
+    hit.id
+  , hit.score
+  , doc.title
+  from ${search.hits} with ordinality as hit
+  join app.document doc
+    on doc.id = (hit.meta->>'document_id')::bigint
+  where doc.published = ${true}
+  order by hit.ordinality
+`;
 ```
 
-The join has these fields:
+searchgres builds the call to the search routine and binds its arguments. The
+outer query, with its joins, projections, filters, and result mapping, is
+yours.
 
-- **`table`** is the table to join, with an optional schema. It is quoted as
-  an identifier.
-- **`on`** is the join condition, written with the same postgres.js `sql` the
-  index uses. Refer to the search hit as `hit` and to the table as `joined`.
-  The hit has the columns `id`, `content`, `meta`, `tree`, `temporal`, `name`,
-  `has_embedding`, `version`, `version_hash`, `created_at`, `updated_at`, and
-  `score`. Values you interpolate are bound as parameters.
-- **`columns`** lists the columns of the table to select. It is required. Each
-  one becomes a field of the same name on every hit, with the type your
-  postgres.js connection gives it (a `timestamptz` is a `Date`).
-- **`type`** is `"left"` (the default) or `"inner"`. A left join keeps every
-  hit and sets the joined columns to `null` when no row matches. An inner join
-  drops those hits.
-
-Hits keep the order of the search.
-
-The type argument is the shape of the joined columns, not of the whole
-result. `searchWithJoin<Doc>()` returns `SearchResult & Doc` for an inner
-join. For a left join every field of `Doc` can also be `null`. `columns` must
-be keys of `Doc`, which the compiler checks. It does not check the reverse, so
-list every key `Doc` declares.
-
-Four rules to know:
-
-- **A column may not share a name with a result field.** `id`, `content`,
-  `meta`, `tree`, `temporal`, `name`, `version`, `score`, and the snake_case
-  and camelCase forms of `hasEmbedding`, `versionHash`, `createdAt`, and
-  `updatedAt` are rejected with `InvalidInputError`. To read such a column,
-  expose it under another name through a view.
-- **A left-join miss and a row of nulls look the same.** Select a `not null`
-  column, such as the key, when you need to tell them apart.
-- **`limit` applies before the join.** The search picks its top `limit` hits,
-  then the join runs. An inner join can return fewer rows than `limit`, and a
-  hit that matches several rows appears once per row.
-- **`on` is your SQL.** Keep it to a condition on indexed columns of the
-  joined table. A table or column PostgreSQL cannot find raises a PostgreSQL
-  error, not `InvalidInputError`.
-
-Inside a transaction, use `index.with(tx).searchWithJoin()` and build `on`
-with `tx`.
+- **`hits` is a lazy postgres.js fragment, not rows.** Nothing is fetched until
+  you run a query that contains it. It is returned on an object because a
+  fragment is thenable: awaiting one directly would execute it.
+- **It has the routine's raw columns, in the driver's types.** `id`,
+  `content`, `meta`, `tree`, `temporal`, `name`, `has_embedding`, `version`,
+  `version_hash`, `created_at`, `updated_at`, and `score`. The names are
+  snake_case, unlike the fields of a `SearchResult`.
+- **Order the outer query.** A join does not keep the routine's row order.
+  Add `with ordinality` after the fragment and `order by hit.ordinality` to
+  keep the ranking, as above.
+- **The search limit applies first.** The routine returns its top `limit`
+  hits, then your joins and filters run. An inner join or a `where` clause can
+  leave fewer rows.
+- **You own the outer query.** That covers its execution, its SQL errors,
+  which arrive as PostgreSQL errors rather than `InvalidInputError`, and its
+  instrumentation. `searchFragment()` emits a `searchgres.search.fragment`
+  span for the preparation only.
+- **Use the same `sql`.** Run the query on the pool the index was opened with.
+  Inside a transaction, call `index.with(tx).searchFragment()` and run the
+  query on `tx`.
 
 Next: [Build a RAG retriever](rag.md) or
 [Manage records and trees](records-and-trees.md).

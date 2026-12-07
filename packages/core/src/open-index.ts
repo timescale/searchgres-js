@@ -55,12 +55,11 @@ import {
   type StoredRecord,
 } from "./records.ts";
 import {
-  type JoinedSearchResult,
-  type SearchJoin,
+  type SearchFragment,
   type SearchOptions,
   type SearchResult,
   search,
-  searchWithJoin,
+  searchFragment,
 } from "./search.ts";
 import {
   copyTree,
@@ -118,18 +117,11 @@ export interface TransactionIndex {
    */
   search(options?: SearchOptions): Promise<readonly SearchResult[]>;
   /**
-   * Search within the transaction and join each hit with another table. Build
-   * `join.on` with the transaction's `sql`. As with `search`, prefer a
-   * precomputed `vector` over `semantic` here.
+   * Prepare a search for the transaction's own SQL. Run the outer query on
+   * the transaction. As with `search`, prefer a precomputed `vector` over
+   * `semantic` here.
    */
-  searchWithJoin<Row extends object = Record<string, unknown>>(
-    options: SearchOptions,
-    join: SearchJoin<Row> & { readonly type: "inner" },
-  ): Promise<readonly JoinedSearchResult<Row, "inner">[]>;
-  searchWithJoin<Row extends object = Record<string, unknown>>(
-    options: SearchOptions,
-    join: SearchJoin<Row>,
-  ): Promise<readonly JoinedSearchResult<Row>[]>;
+  searchFragment(options?: SearchOptions): Promise<SearchFragment>;
   get(id: string): Promise<StoredRecord>;
   getByName(tree: string, name: string): Promise<StoredRecord>;
   patch(
@@ -338,39 +330,27 @@ export class Index implements TransactionIndex {
   }
 
   /**
-   * Search the index and, in the same statement, join each hit with another
-   * table. `options` are those of {@link Index.search}. Each column named in
-   * `join.columns` is added to every result as a field; `Row` is the shape of
-   * those columns, not of the whole result.
+   * Prepare a search for your own SQL without running it. Takes the options
+   * of {@link Index.search}, validates them, normalizes the filter, embeds
+   * `semantic` text, and returns `{ hits }`: a lazy postgres.js fragment that
+   * calls the search routine with every argument bound.
    *
    * ```ts
-   * const hits = await index.searchWithJoin<{ title: string }>(
-   *   { fulltext: "rate limit" },
-   *   {
-   *     table: "app.document",
-   *     on: sql`joined.id = (hit.meta->>'document_id')::bigint`,
-   *     columns: ["title"],
-   *   },
-   * );
-   * hits[0]?.title; // string | null: a left join keeps hits without a match
+   * const search = await index.searchFragment({ fulltext: "rate limit" });
+   * const rows = await sql`
+   *   select hit.id, hit.score, doc.title
+   *   from ${search.hits} with ordinality as hit
+   *   join app.document doc on doc.id = (hit.meta->>'document_id')::bigint
+   *   order by hit.ordinality
+   * `;
    * ```
    *
-   * Hits keep the order of the search. `limit` applies before the join.
+   * The outer query is yours: its execution, SQL errors, and instrumentation.
+   * The search limit applies before its joins and filters.
    */
-  searchWithJoin<Row extends object = Record<string, unknown>>(
-    options: SearchOptions,
-    join: SearchJoin<Row> & { readonly type: "inner" },
-  ): Promise<readonly JoinedSearchResult<Row, "inner">[]>;
-  searchWithJoin<Row extends object = Record<string, unknown>>(
-    options: SearchOptions,
-    join: SearchJoin<Row>,
-  ): Promise<readonly JoinedSearchResult<Row>[]>;
-  async searchWithJoin(
-    options: SearchOptions,
-    join: SearchJoin,
-  ): Promise<readonly SearchResult[]> {
-    return runIndexOperation(this, "searchgres.search", (span) =>
-      searchWithJoin(this, options ?? {}, join, span),
+  async searchFragment(options?: SearchOptions): Promise<SearchFragment> {
+    return runIndexOperation(this, "searchgres.search.fragment", (span) =>
+      searchFragment(this, options ?? {}, span),
     );
   }
 

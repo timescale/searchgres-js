@@ -249,29 +249,21 @@ type Filter =
   | { regexp: string };
 ```
 
-`searchWithJoin<Row>(options, join)` runs the same search and, in the same
-statement, joins each hit with another table. `options` is `SearchOptions`.
-Each column in `join.columns` is added to every result as a field, and `Row`
-is the shape of those columns. It returns
-`Promise<readonly JoinedSearchResult<Row>[]>`, or
-`JoinedSearchResult<Row, "inner">[]` when `join.type` is `"inner"`. See
+`searchFragment(options?) → Promise<SearchFragment>` takes the same options
+and fetches nothing. It validates them, normalizes the filter, embeds
+`semantic` text, and returns the bound call to the search routine for use in
+your own SQL. It throws the same errors as `search()` for bad options; errors
+from your outer query are yours. See
 [Join hits with your own tables](../guides/search.md#join-hits-with-your-own-tables).
 
 ```ts
-type SearchJoin<Row = Record<string, unknown>> = {
-  table: string;                 // "table" or "schema.table"; quoted as an identifier
-  on: postgres.Fragment;         // sql`joined.id = hit.name`; aliases are hit and joined
-  columns: readonly (keyof Row)[]; // 1 to 100 columns to select; quoted as identifiers
-  type?: "left" | "inner";       // default "left"
+type SearchFragment = {
+  // A lazy postgres.js fragment for a `from` clause. Columns: id, content,
+  // meta, tree, temporal, name, has_embedding, version, version_hash,
+  // created_at, updated_at, score.
+  hits: postgres.Fragment;
 };
-
-// inner: SearchResult & Row
-// left:  SearchResult & { [K in keyof Row]: Row[K] | null }
-type JoinedSearchResult<Row, Type extends "left" | "inner" = "left">;
 ```
-
-A joined column may not be named like a `SearchResult` field, in snake_case or
-camelCase. That throws [`InvalidInputError`](errors.md).
 
 Search option contracts:
 

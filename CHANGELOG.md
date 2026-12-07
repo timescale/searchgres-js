@@ -9,15 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add `index.searchWithJoin<Row>(options, join)` (also on `index.with(tx)`)
-  to search and read columns of another table with each hit, in one
-  statement. `options` are those of `search()`; `join` is
-  `{ table, on, columns, type? }`. `on` is a postgres.js fragment that refers
-  to the hit as `hit` and the table as `joined`. Each column in `columns`
-  becomes a field on every result, typed by `Row`: `SearchResult & Row` for an
-  inner join, with every field of `Row` nullable for a left join (the
-  default). A column named like a result field is rejected. Hits keep their
-  ranking order. No schema change.
+- Add `index.searchFragment(options)` (also on `index.with(tx)`) to use a
+  search inside your own SQL, for example to join hits with application
+  tables in one statement. It takes the options of `search()`, validates
+  them, normalizes the filter, embeds `semantic` text, and returns
+  `{ hits }`: a lazy postgres.js fragment that calls the search routine with
+  every argument bound. It fetches nothing; the caller owns the outer query.
+  No schema change.
 
 ## [0.4.0] - 2026-11-09
 
