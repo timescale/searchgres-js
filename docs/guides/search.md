@@ -221,28 +221,33 @@ defaults to `"desc"`.
 
 ## Join hits with your own tables
 
-When the rest of each row lives in another table, pass `join` and `search()`
-reads it in the same statement. The columns you name are added to each hit:
+When the rest of each row lives in another table, `searchWithJoin()` searches
+and reads it in the same statement. It takes the same options as `search()`,
+then the join. The columns you name are added to each hit:
 
 ```ts
 type Doc = { title: string; url: string; published_at: Date };
 
-const hits = await index.search<Doc>({
-  semantic: userQuestion,
-  fulltext: userQuestion,
-  filter: { tree: "docs.api" },
-  limit: 20,
-  join: {
+const hits = await index.searchWithJoin<Doc>(
+  {
+    semantic: userQuestion,
+    fulltext: userQuestion,
+    filter: { tree: "docs.api" },
+    limit: 20,
+  },
+  {
     table: "app.document",
     on: sql`joined.id = (hit.meta->>'document_id')::bigint`,
     columns: ["title", "url", "published_at"],
   },
-});
+);
 
 for (const hit of hits) {
   console.log(hit.score, hit.content, hit.title, hit.url);
 }
 ```
+
+The join has these fields:
 
 - **`table`** is the table to join, with an optional schema. It is quoted as
   an identifier.
@@ -258,12 +263,13 @@ for (const hit of hits) {
   hit and sets the joined columns to `null` when no row matches. An inner join
   drops those hits.
 
-Hits keep the order of the search without a join.
+Hits keep the order of the search.
 
-The type argument describes the selected columns. `search<Doc>()` returns
-`SearchResult & Doc` for an inner join. For a left join every field of `Doc`
-can also be `null`. `columns` must be keys of `Doc`, which the compiler
-checks. It does not check the reverse, so list every key `Doc` declares.
+The type argument is the shape of the joined columns, not of the whole
+result. `searchWithJoin<Doc>()` returns `SearchResult & Doc` for an inner
+join. For a left join every field of `Doc` can also be `null`. `columns` must
+be keys of `Doc`, which the compiler checks. It does not check the reverse, so
+list every key `Doc` declares.
 
 Four rules to know:
 
@@ -281,7 +287,7 @@ Four rules to know:
   joined table. A table or column PostgreSQL cannot find raises a PostgreSQL
   error, not `InvalidInputError`.
 
-Inside a transaction, use `index.with(tx).search({ join })` and build `on`
+Inside a transaction, use `index.with(tx).searchWithJoin()` and build `on`
 with `tx`.
 
 Next: [Build a RAG retriever](rag.md) or

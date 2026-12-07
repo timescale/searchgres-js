@@ -225,32 +225,48 @@ test("rejects an inverted temporal range", async () => {
 // Shaped like a postgres.js fragment; validation never executes it.
 const on = Object.assign(Promise.resolve(), { strings: [""] });
 
-test("rejects a join whose condition is not a postgres.js fragment", async () => {
+async function rejectsJoin(join: unknown, pattern?: RegExp): Promise<void> {
+  await assert.rejects(
+    () => fakeIndex().searchWithJoin({}, join as never),
+    (error) => {
+      assert.ok(error instanceof InvalidInputError);
+      if (pattern) {
+        assert.match(error.message, pattern);
+      }
+      return true;
+    },
+  );
+}
+
+test("search does not take a join; searchWithJoin validates its options too", async () => {
+  await rejects({ join: { table: "app.doc", on, columns: ["title"] } });
   await assert.rejects(
     () =>
-      fakeIndex().search({
-        join: {
-          table: "app.doc",
-          on: "joined.id = hit.name",
-          columns: ["title"],
-        },
-      } as never),
+      fakeIndex().searchWithJoin(
+        { limit: 0 } as never,
+        { table: "app.doc", on, columns: ["title"] } as never,
+      ),
+    InvalidInputError,
+  );
+});
+
+test("rejects a join whose condition is not a postgres.js fragment", async () => {
+  await rejectsJoin(
+    { table: "app.doc", on: "joined.id = hit.name", columns: ["title"] },
     /join\.on: expected a postgres\.js fragment/,
   );
-  await rejects({ join: { table: "app.doc", columns: ["title"] } });
-  await rejects({ join: { table: "", on, columns: ["title"] } });
+  await rejectsJoin({ table: "app.doc", columns: ["title"] });
+  await rejectsJoin({ table: "", on, columns: ["title"] });
+  await rejectsJoin(undefined);
 });
 
 test("a join requires columns that are named, unqualified, and unique", async () => {
-  await rejects({ join: { table: "app.doc", on } });
-  await rejects({ join: { table: "app.doc", on, columns: [] } });
-  await rejects({ join: { table: "app.doc", on, columns: [""] } });
-  await rejects({ join: { table: "app.doc", on, columns: ["a", "a"] } });
-  await assert.rejects(
-    () =>
-      fakeIndex().search({
-        join: { table: "app.doc", on, columns: ["hit.content"] },
-      } as never),
+  await rejectsJoin({ table: "app.doc", on });
+  await rejectsJoin({ table: "app.doc", on, columns: [] });
+  await rejectsJoin({ table: "app.doc", on, columns: [""] });
+  await rejectsJoin({ table: "app.doc", on, columns: ["a", "a"] });
+  await rejectsJoin(
+    { table: "app.doc", on, columns: ["hit.content"] },
     /join\.columns\.0: expected a column name without a table qualifier/,
   );
 });
@@ -274,13 +290,9 @@ test("rejects a joined column named like a search result field", async () => {
     "updatedAt",
     "score",
   ]) {
-    await assert.rejects(
-      () =>
-        fakeIndex().search({
-          join: { table: "app.doc", on, columns: ["title", column] },
-        } as never),
+    await rejectsJoin(
+      { table: "app.doc", on, columns: ["title", column] },
       /join\.columns\.1: a joined column may not share a name with a search result field/,
-      column,
     );
   }
 });

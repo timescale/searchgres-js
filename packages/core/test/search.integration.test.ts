@@ -610,7 +610,7 @@ test("the search routines are callable directly from SQL", async () => {
   });
 });
 
-test("search with a join adds the selected columns to each hit, in rank order", async () => {
+test("searchWithJoin adds the selected columns to each hit, in rank order", async () => {
   const embedding = mockEmbeddingModel({ fruit: [1, 0, 0, 0] });
   await withIndex(
     async (index) => {
@@ -672,11 +672,10 @@ test("search with a join adds the selected columns to each hit, in rank order", 
       } as const;
 
       // keyword, left join by default: the orphan hit stays, its columns null
-      const keyword = await index.search<Doc>({
-        fulltext: "dragonfruit",
-        filter: { tree: "docs" },
+      const keyword = await index.searchWithJoin<Doc>(
+        { fulltext: "dragonfruit", filter: { tree: "docs" } },
         join,
-      });
+      );
       assert.deepEqual(keyword.map((r) => [r.content, r.title]).sort(), [
         ["dragonfruit orphan", null],
         ["dragonfruit recipe", "Dragonfruit guide"],
@@ -721,35 +720,36 @@ test("search with a join adds the selected columns to each hit, in rank order", 
       );
 
       // inner join drops the orphan
-      const inner = await index.search<Doc>({
-        fulltext: "dragonfruit",
-        filter: { tree: "docs" },
-        join: { ...join, type: "inner" },
-      });
+      const inner = await index.searchWithJoin<Doc>(
+        { fulltext: "dragonfruit", filter: { tree: "docs" } },
+        { ...join, type: "inner" },
+      );
       const titles: string[] = inner.map((r) => r.title);
       assert.deepEqual(titles, ["Dragonfruit guide"]);
 
       // a single column, and an unknown one
-      const slim = await index.search<{ note: string | null }>({
-        fulltext: "dragonfruit",
-        filter: { tree: "docs" },
-        join: { ...join, columns: ["note"], type: "inner" },
-      });
+      const slim = await index.searchWithJoin<{ note: string | null }>(
+        { fulltext: "dragonfruit", filter: { tree: "docs" } },
+        { ...join, columns: ["note"], type: "inner" },
+      );
       assert.deepEqual(
         slim.map((r) => [r.content, r.note, "title" in r]),
         [["dragonfruit recipe", null, false]],
       );
       await assert.rejects(
         () =>
-          index.search({
-            fulltext: "dragonfruit",
-            join: { ...join, columns: ["no_such_column"] },
-          }),
+          index.searchWithJoin(
+            { fulltext: "dragonfruit" },
+            { ...join, columns: ["no_such_column"] },
+          ),
         /no_such_column/,
       );
 
       // semantic text is embedded, and the ranking survives the join
-      const semantic = await index.search<Doc>({ semantic: "fruit", join });
+      const semantic = await index.searchWithJoin<Doc>(
+        { semantic: "fruit" },
+        join,
+      );
       assert.deepEqual(embedding.calls, ["fruit"]);
       const plain = await index.search({ vector: [1, 0, 0, 0] });
       assert.deepEqual(
@@ -767,7 +767,7 @@ test("search with a join adds the selected columns to each hit, in rank order", 
         vector: [1, 0, 0, 0],
         limit: 10,
       } as const;
-      const hybrid = await index.search<Doc>({ ...options, join });
+      const hybrid = await index.searchWithJoin<Doc>({ ...options }, join);
       const direct = await index.search(options);
       assert.deepEqual(
         hybrid.map((r) => [r.id, r.score]),
@@ -776,13 +776,13 @@ test("search with a join adds the selected columns to each hit, in rank order", 
       assert.ok(!("title" in (direct[0] ?? {})));
 
       // filter-only listing keeps its id order; bound values in `on` work
-      const listed = await index.search<Doc>({
-        order: "asc",
-        join: {
+      const listed = await index.searchWithJoin<Doc>(
+        { order: "asc" },
+        {
           ...join,
           on: sql`joined.key = hit.meta->>'doc' and joined.views >= ${7}`,
         },
-      });
+      );
       assert.deepEqual(
         listed.map((r) => [r.content, r.key]),
         [
@@ -809,10 +809,10 @@ test("a join returns one row per matching joined row and quotes its identifiers"
     `;
     await index.upsert({ content: "dragonfruit", name: "a" });
 
-    const hits = await index.search<{ 'Tag "x"': string }>({
-      fulltext: "dragonfruit",
-      join: { table, on: sql`joined.doc = hit.name`, columns: ['Tag "x"'] },
-    });
+    const hits = await index.searchWithJoin<{ 'Tag "x"': string }>(
+      { fulltext: "dragonfruit" },
+      { table, on: sql`joined.doc = hit.name`, columns: ['Tag "x"'] },
+    );
     assert.deepEqual(hits.map((r) => r['Tag "x"']).sort(), ["x", "y"]);
     assert.equal(new Set(hits.map((r) => r.id)).size, 1);
   });
@@ -828,14 +828,14 @@ test("a join runs inside the caller's transaction through with(tx)", async () =>
       await tx`insert into ${sql(table)} (key, title) values ('a', 'Uncommitted')`;
       await t.upsert({ content: "dragonfruit draft", meta: { doc: "a" } });
 
-      const hits = await t.search<{ title: string }>({
-        fulltext: "dragonfruit",
-        join: {
+      const hits = await t.searchWithJoin<{ title: string }>(
+        { fulltext: "dragonfruit" },
+        {
           table,
           on: tx`joined.key = hit.meta->>'doc'`,
           columns: ["title"],
         },
-      });
+      );
       assert.deepEqual(
         hits.map((r) => r.title),
         ["Uncommitted"],
@@ -965,12 +965,10 @@ test("a join matches records to a message table on channel and microsecond times
     };
 
     for (const [label, on] of Object.entries(conditions)) {
-      const hits = await index.search<Message>({
-        fulltext: "dragonfruit",
-        vector: [1, 0, 0, 0],
-        limit: 10,
-        join: { table, on, columns },
-      });
+      const hits = await index.searchWithJoin<Message>(
+        { fulltext: "dragonfruit", vector: [1, 0, 0, 0], limit: 10 },
+        { table, on, columns },
+      );
 
       // One row per record: the composite key never matches a second message.
       assert.equal(hits.length, 5, label);
@@ -998,20 +996,20 @@ test("a join matches records to a message table on channel and microsecond times
       );
 
       // Scoped to one channel, inner join: only that channel's live messages.
-      const scoped = await index.search<Message>({
-        fulltext: "dragonfruit",
-        filter: { tree: "slack.C01ABCDEF" },
-        join: { table, on, columns, type: "inner" },
-      });
+      const scoped = await index.searchWithJoin<Message>(
+        { fulltext: "dragonfruit", filter: { tree: "slack.C01ABCDEF" } },
+        { table, on, columns, type: "inner" },
+      );
       assert.equal(scoped.length, 3, label);
       assert.ok(scoped.every((h) => h.channel_id === "C01ABCDEF"));
 
       // Fewer columns for a caller that needs less.
-      const slim = await index.search<Pick<Message, "user_id" | "thread_ts">>({
-        fulltext: "dragonfruit",
-        filter: { tree: "slack.C02GHIJKL" },
-        join: { table, on, columns: ["user_id", "thread_ts"], type: "inner" },
-      });
+      const slim = await index.searchWithJoin<
+        Pick<Message, "user_id" | "thread_ts">
+      >(
+        { fulltext: "dragonfruit", filter: { tree: "slack.C02GHIJKL" } },
+        { table, on, columns: ["user_id", "thread_ts"], type: "inner" },
+      );
       assert.deepEqual(
         slim.map((h) => [h.user_id, h.thread_ts, "text" in h]),
         [["U3", null, false]],

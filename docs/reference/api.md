@@ -230,9 +230,6 @@ type SearchOptions = {
   order?: "asc" | "desc";
   after?: string;              // record id (UUIDv7) to continue past
   before?: string;             // record id (UUIDv7) to stop before
-
-  // join each hit with rows of another table
-  join?: SearchJoin;
 };
 
 type Filter =
@@ -252,8 +249,10 @@ type Filter =
   | { regexp: string };
 ```
 
-With `join`, `search<Row>(options)` adds the selected columns of another
-table to each result, read in the same statement. It returns
+`searchWithJoin<Row>(options, join)` runs the same search and, in the same
+statement, joins each hit with another table. `options` is `SearchOptions`.
+Each column in `join.columns` is added to every result as a field, and `Row`
+is the shape of those columns. It returns
 `Promise<readonly JoinedSearchResult<Row>[]>`, or
 `JoinedSearchResult<Row, "inner">[]` when `join.type` is `"inner"`. See
 [Join hits with your own tables](../guides/search.md#join-hits-with-your-own-tables).

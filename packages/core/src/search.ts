@@ -167,9 +167,13 @@ const joinSchema = z.strictObject({
     .readonly(),
 });
 
+/** Wraps the join so its validation issues are reported under `join`. */
+const joinArgumentSchema = z.strictObject({ join: joinSchema });
+
 /**
- * Joins each search hit with rows of another table in the same statement and
- * adds the chosen columns to each result. `Row` is the shape of those columns.
+ * The second argument of {@link Index.searchWithJoin}: joins each search hit
+ * with rows of another table in the same statement and adds the chosen columns
+ * to each result. `Row` is the shape of those columns.
  */
 export interface SearchJoin<Row extends object = Record<string, unknown>> {
   /**
@@ -212,7 +216,6 @@ const searchOptionsSchema = z
     order: z.enum(["asc", "desc"]).optional(),
     after: z.uuidv7({ error: "expected a UUIDv7" }).optional(),
     before: z.uuidv7({ error: "expected a UUIDv7" }).optional(),
-    join: joinSchema.optional(),
   })
   .superRefine((options, context) => {
     const hasSemantic =
@@ -291,7 +294,7 @@ export interface SearchResult {
 }
 
 /**
- * One hit of a search with a `join`: the record, its score, and the selected
+ * One hit of {@link Index.searchWithJoin}: the record, its score, and the selected
  * columns of the joined table as fields. A hit appears once per matching row.
  *
  * With a left join (the default) every joined field can be `null`, because a
@@ -498,6 +501,77 @@ export async function search(
   options: SearchOptions,
   span: Span,
 ): Promise<readonly SearchResult[]> {
+  span.setAttribute("searchgres.search.has_join", false);
+  const { call } = await prepareSearch(index, options, span);
+  const { sql } = index;
+  const rows = await runSearch(
+    sql<SearchRow[]>`
+      select id, content, meta, tree, temporal, name, has_embedding,
+             version, version_hash, created_at, updated_at, score
+      from ${call}
+    `,
+    index.schema,
+  );
+
+  const results = rows.map(mapRow);
+  span.setAttribute("searchgres.result.count", results.length);
+  return results;
+}
+
+/**
+ * Run a search and, in the same statement, join each hit with another table,
+ * adding the selected columns to each result.
+ */
+export async function searchWithJoin(
+  index: Index,
+  options: SearchOptions,
+  join: SearchJoin,
+  span: Span,
+): Promise<readonly SearchResult[]> {
+  span.setAttribute("searchgres.search.has_join", true);
+  // Before the search options, so a bad join never costs an embedding call.
+  const parsed = joinArgumentSchema.safeParse({ join });
+  if (!parsed.success) {
+    throwInvalidOptions(parsed.error);
+  }
+  const { table, on, type, columns } = parsed.data.join;
+
+  const { call } = await prepareSearch(index, options, span);
+  const { sql } = index;
+  // `with ordinality` numbers the routine's rows in the order it returns them,
+  // so the ranking survives the join. The routines are plpgsql, so there is no
+  // inlining for it to prevent.
+  const rows = await runSearch(
+    sql<SearchRow[]>`
+      select hit.id, hit.content, hit.meta, hit.tree, hit.temporal,
+             hit.name, hit.has_embedding, hit.version, hit.version_hash,
+             hit.created_at, hit.updated_at, hit.score
+             ${joinedColumns(index, columns)}
+      from ${call} with ordinality as hit
+      ${type === "inner" ? sql`inner join` : sql`left join`}
+        ${sql(table)} as joined on (${on})
+      order by hit.ordinality
+    `,
+    index.schema,
+  );
+
+  const results = rows.map((row) => mapJoinedRow(row, columns));
+  span.setAttribute("searchgres.result.count", results.length);
+  return results;
+}
+
+/**
+ * Shared front half of {@link search} and {@link searchWithJoin}: validate the
+ * options, normalize the filter, embed `semantic` text, and build the call to
+ * the search routine. The fragment is returned inside an object on purpose: a
+ * postgres.js fragment is thenable, so resolving a promise with one would
+ * execute it.
+ */
+async function prepareSearch(
+  index: Index,
+  options: SearchOptions,
+  span: Span,
+): Promise<{ readonly call: postgres.Fragment }> {
   if (isRecord(options) && options.filter !== undefined) {
     guardFilterShape(options.filter);
   }
@@ -521,7 +595,6 @@ export async function search(
           ? "keyword"
           : "filter",
     "searchgres.search.has_filter": opts.filter !== undefined,
-    "searchgres.search.has_join": opts.join !== undefined,
   });
 
   const filterJson =
@@ -538,41 +611,11 @@ export async function search(
     vector = JSON.stringify(await embedQuery(index, opts.semantic));
   }
 
-  const call = hybrid
-    ? hybridCall(index, opts, filterJson, vector as string)
-    : singleCall(index, opts, filterJson, vector, ranked);
-
-  const { sql } = index;
-  const rows = await runSearch(
-    opts.join === undefined
-      ? sql<SearchRow[]>`
-          select id, content, meta, tree, temporal, name, has_embedding,
-                 version, version_hash, created_at, updated_at, score
-          from ${call}
-        `
-      : // `with ordinality` numbers the routine's rows in the order it returns
-        // them, so the ranking survives the join. The routines are plpgsql, so
-        // there is no inlining for it to prevent.
-        sql<SearchRow[]>`
-          select hit.id, hit.content, hit.meta, hit.tree, hit.temporal,
-                 hit.name, hit.has_embedding, hit.version, hit.version_hash,
-                 hit.created_at, hit.updated_at, hit.score
-                 ${joinedColumns(index, opts.join.columns)}
-          from ${call} with ordinality as hit
-          ${opts.join.type === "inner" ? sql`inner join` : sql`left join`}
-            ${sql(opts.join.table)} as joined on (${opts.join.on})
-          order by hit.ordinality
-        `,
-    index.schema,
-  );
-
-  const columns = opts.join?.columns;
-  const results =
-    columns === undefined
-      ? rows.map(mapRow)
-      : rows.map((row) => mapJoinedRow(row, columns));
-  span.setAttribute("searchgres.result.count", results.length);
-  return results;
+  return {
+    call: hybrid
+      ? hybridCall(index, opts, filterJson, vector as string)
+      : singleCall(index, opts, filterJson, vector, ranked),
+  };
 }
 
 function singleCall(

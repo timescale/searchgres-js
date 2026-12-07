@@ -257,6 +257,15 @@ test("public index operations emit one domain span with safe useful attributes",
       content: "private patched content",
     });
     await index.search({ filter: { tree: "docs" } });
+    await sql`create table ${sql(schema)}.span_doc (key text, title text)`;
+    await index.searchWithJoin(
+      { fulltext: "many" },
+      {
+        table: `${schema}.span_doc`,
+        on: sql`joined.key = hit.name`,
+        columns: ["title"],
+      },
+    );
     await index.moveTree("docs", "moved", { dryRun: true });
     await index.copyTree("docs", "copied", { dryRun: true });
     await index.deleteTree("docs", { dryRun: true });
@@ -335,6 +344,21 @@ test("public index operations emit one domain span with safe useful attributes",
 
     const moved = operation("searchgres.tree.move");
     assert.equal(moved?.attributes["searchgres.tree.dry_run"], true);
+
+    const joinedSearch = exporter
+      .getFinishedSpans()
+      .find(
+        (span) =>
+          span.name === "searchgres.search" &&
+          span.attributes["searchgres.search.has_join"] === true,
+      );
+    assert.equal(joinedSearch?.attributes["searchgres.search.mode"], "keyword");
+    assert.equal(joinedSearch?.attributes["searchgres.result.count"], 2);
+    assert.ok(joinedSearch);
+    assert.ok(
+      sqlChildren(joinedSearch.spanContext().spanId).length > 0,
+      "searchWithJoin operation did not parent its SQL",
+    );
 
     const searched = operation("searchgres.search");
     assert.equal(searched?.attributes["searchgres.search.mode"], "filter");
