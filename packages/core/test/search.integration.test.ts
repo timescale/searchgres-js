@@ -790,3 +790,167 @@ test("a join runs inside the caller's transaction through with(tx)", async () =>
     });
   });
 });
+
+// A chat-message source table keyed by (channel_id, ts), where ts is a
+// microsecond timestamptz and the record keeps the source's own decimal epoch
+// string as its name. The join has two columns, one of them through a
+// function, and must tell apart messages in the same millisecond and messages
+// with the same timestamp in different channels.
+test("a join matches records to a message table on channel and microsecond timestamp", async () => {
+  await withIndex(async (index) => {
+    const schema = sql(index.schema);
+    const table = `${index.schema}.message`;
+    await sql`
+      create function ${schema}.to_timestamptz(_ts text) returns timestamptz
+      language sql immutable strict
+      return (_ts::numeric * interval '1s' + 'epoch'::timestamptz)
+    `;
+    await sql`
+      create table ${sql(table)}
+      ( ts timestamptz not null
+      , channel_id text not null
+      , text text
+      , user_id text
+      , thread_ts timestamptz
+      , reactions jsonb
+      )
+    `;
+    await sql`create unique index on ${sql(table)} (channel_id, ts desc)`;
+
+    const messages = [
+      // same channel, same millisecond, different microsecond
+      {
+        channel: "C01ABCDEF",
+        ts: "1759436899.929729",
+        user: "U1",
+        thread: null,
+      },
+      {
+        channel: "C01ABCDEF",
+        ts: "1759436899.929730",
+        user: "U2",
+        thread: null,
+      },
+      // same timestamp as the first, different channel
+      {
+        channel: "C02GHIJKL",
+        ts: "1759436899.929729",
+        user: "U3",
+        thread: null,
+      },
+      // a thread reply
+      {
+        channel: "C01ABCDEF",
+        ts: "1759437000.000100",
+        user: "U1",
+        thread: "1759436899.929729",
+      },
+    ].map((m) => ({ ...m, text: `dragonfruit ${m.channel} ${m.ts}` }));
+
+    for (const m of messages) {
+      await sql`
+        insert into ${sql(table)} (ts, channel_id, text, user_id, thread_ts, reactions)
+        values
+        ( ${schema}.to_timestamptz(${m.ts})
+        , ${m.channel}
+        , ${m.text}
+        , ${m.user}
+        , ${schema}.to_timestamptz(${m.thread})
+        , '[{"name": "tada", "count": 2}]'::jsonb
+        )
+      `;
+    }
+    await index.upsertMany(
+      messages.map((m) => ({
+        content: m.text,
+        tree: `slack.${m.channel}`,
+        name: m.ts,
+        meta: { channel_id: m.channel, user_id: m.user, thread_ts: m.thread },
+        embedding: [1, 0, 0, 0],
+      })),
+    );
+    // A record whose message row is gone.
+    await index.upsert({
+      content: "dragonfruit deleted message",
+      tree: "slack.C01ABCDEF",
+      name: "1759430000.000001",
+      meta: { channel_id: "C01ABCDEF" },
+      embedding: [1, 0, 0, 0],
+    });
+
+    interface Message {
+      ts: string;
+      channel_id: string;
+      text: string;
+      user_id: string;
+      thread_ts: string | null;
+      reactions: { name: string; count: number }[];
+    }
+    const conditions = {
+      // channel from meta
+      meta: sql`
+        joined.channel_id = hit.meta->>'channel_id'
+        and joined.ts = ${schema}.to_timestamptz(hit.name)
+      `,
+      // channel from the last label of the tree
+      tree: sql`
+        joined.channel_id = public.subpath(hit.tree, -1)::text
+        and joined.ts = ${schema}.to_timestamptz(hit.name)
+      `,
+    };
+
+    for (const [label, on] of Object.entries(conditions)) {
+      const hits = await index.search<Message>({
+        fulltext: "dragonfruit",
+        vector: [1, 0, 0, 0],
+        limit: 10,
+        join: { table, on },
+      });
+
+      // One row per record: the composite key never matches a second message.
+      assert.equal(hits.length, 5, label);
+      for (const m of messages) {
+        const hit = hits.find(
+          (h) => h.tree === `slack.${m.channel}` && h.name === m.ts,
+        );
+        assert.equal(hit?.joined?.text, m.text, label);
+        assert.equal(hit?.joined?.channel_id, m.channel, label);
+        assert.equal(hit?.joined?.user_id, m.user, label);
+        // The joined timestamp keeps its microseconds.
+        assert.match(
+          hit?.joined?.ts ?? "",
+          new RegExp(`\\.${m.ts.split(".")[1]?.replace(/0+$/, "")}0*\\+`),
+          label,
+        );
+        assert.equal(hit?.joined?.thread_ts === null, m.thread === null, label);
+        assert.deepEqual(hit?.joined?.reactions, [{ name: "tada", count: 2 }]);
+      }
+      const orphan = hits.find((h) => h.name === "1759430000.000001");
+      assert.equal(orphan?.joined, null, label);
+
+      // Scoped to one channel, inner join: only that channel's live messages.
+      const scoped = await index.search<Message>({
+        fulltext: "dragonfruit",
+        filter: { tree: "slack.C01ABCDEF" },
+        join: { table, on, type: "inner" },
+      });
+      assert.equal(scoped.length, 3, label);
+      assert.ok(scoped.every((h) => h.joined?.channel_id === "C01ABCDEF"));
+    }
+
+    // The join reaches the message table through its unique index.
+    await sql.begin(async (tx) => {
+      await tx`set local enable_seqscan = off`;
+      const plan = await tx<{ "QUERY PLAN": unknown }[]>`
+        explain (format json)
+        select joined.text
+        from ${schema}.search_records(_fulltext => 'dragonfruit') as hit
+        left join ${sql(table)} as joined on (${conditions.meta})
+      `;
+      assert.ok(
+        planUsesIndex(plan[0]?.["QUERY PLAN"], "message_channel_id_ts_idx"),
+        "join did not use the (channel_id, ts) index",
+      );
+    });
+  });
+});
