@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-07
+
 ### Upgrade notes
 
 - **Breaking:** PostgreSQL 18 and 19 now require pgvector 0.8.7 or newer and
