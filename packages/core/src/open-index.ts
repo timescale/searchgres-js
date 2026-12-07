@@ -346,7 +346,11 @@ export class Index implements TransactionIndex {
    * ```
    *
    * The outer query is yours: its execution, SQL errors, and instrumentation.
-   * The search limit applies before its joins and filters.
+   * A filter pattern PostgreSQL rejects (`lquery`, `ltxtquery`, `regexp`,
+   * `metaPredicate`) is found only when that query runs, as a raw PostgreSQL
+   * error; `searchFragment` throws `InvalidInputError` just for the options
+   * and filter shape it checks while preparing. The search limit applies
+   * before the outer query's joins and filters.
    */
   async searchFragment(options?: SearchOptions): Promise<SearchFragment> {
     return runIndexOperation(this, "searchgres.search.fragment", (span) =>

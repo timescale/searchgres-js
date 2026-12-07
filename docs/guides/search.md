@@ -263,9 +263,12 @@ yours.
 - **The search limit applies first.** The routine returns its top `limit`
   hits, then your joins and filters run. An inner join or a `where` clause can
   leave fewer rows.
-- **You own the outer query.** That covers its execution, its SQL errors,
-  which arrive as PostgreSQL errors rather than `InvalidInputError`, and its
-  instrumentation. `searchFragment()` emits a `searchgres.search.fragment`
+- **You own the outer query.** That covers its execution, its SQL errors, and
+  its instrumentation. `searchFragment()` itself throws `InvalidInputError`
+  only for what it checks while preparing: the options and the filter shape.
+  A filter pattern PostgreSQL rejects (`lquery`, `ltxtquery`, `regexp`,
+  `metaPredicate`) is found when your query runs, and arrives as a raw
+  PostgreSQL error, not the `InvalidInputError` that `search()` throws. `searchFragment()` emits a `searchgres.search.fragment`
   span for the preparation only.
 - **Use the same `sql`.** Run the query on the pool the index was opened with.
   Inside a transaction, call `index.with(tx).searchFragment()` and run the

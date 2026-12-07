@@ -252,8 +252,15 @@ type Filter =
 `searchFragment(options?) → Promise<SearchFragment>` takes the same options
 and fetches nothing. It validates them, normalizes the filter, embeds
 `semantic` text, and returns the bound call to the search routine for use in
-your own SQL. It throws the same errors as `search()` for bad options; errors
-from your outer query are yours. See
+your own SQL.
+
+Only the checks made while preparing the search throw from `searchFragment()`
+itself: invalid options or filter shape, a wrong `vector` length, and an
+embedding failure. A pattern that PostgreSQL validates (`lquery`, `ltxtquery`,
+`regexp`, `metaPredicate`) is checked when your outer query runs. For example,
+`search({ filter: { lquery: "docs.**{" } })` throws `InvalidInputError`, but
+`searchFragment()` with the same filter returns, and the outer query then
+throws a raw PostgreSQL error. See
 [Join hits with your own tables](../guides/search.md#join-hits-with-your-own-tables).
 
 ```ts

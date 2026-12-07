@@ -771,6 +771,21 @@ test("searchFragment composes search hits into the caller's own query", async ()
         `,
         "42P01",
       );
+
+      // A pattern only PostgreSQL can validate: search() maps the failure to
+      // InvalidInputError, while the fragment is prepared without error and
+      // the caller's query gets the raw PostgreSQL error.
+      const malformed = { filter: { lquery: "docs.**{" } } as const;
+      await assert.rejects(() => index.search(malformed), InvalidInputError);
+      const prepared = await index.searchFragment(malformed);
+      await assert.rejects(
+        () => sql`select hit.id from ${prepared.hits} as hit`,
+        (error: unknown) => {
+          assert.ok(!(error instanceof InvalidInputError));
+          assert.equal((error as { name?: string }).name, "PostgresError");
+          return true;
+        },
+      );
     },
     { embedding },
   );
