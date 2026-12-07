@@ -9,12 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Add a `join` option to `search()` (also on `index.with(tx)`) to read the
-  matching row of another table with each hit, in one statement:
-  `join: { table, on, type? }`. `on` is a postgres.js fragment that refers to
-  the hit as `hit` and the table as `joined`. Each result gains `joined`, the
-  row as JSON, or `null` when a left join finds no match. Hits keep their
-  ranking order. No schema change.
+- Add a `join` option to `search()` (also on `index.with(tx)`) to read
+  columns of another table with each hit, in one statement:
+  `join: { table, on, columns, type? }`. `on` is a postgres.js fragment that
+  refers to the hit as `hit` and the table as `joined`. Each column in
+  `columns` becomes a field on every result, and `search<Row>()` types them:
+  `SearchResult & Row` for an inner join, with every field of `Row` nullable
+  for a left join (the default). A column named like a result field is
+  rejected. Hits keep their ranking order. No schema change.
 
 ## [0.4.0] - 2026-11-09
 

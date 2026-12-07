@@ -222,14 +222,65 @@ test("rejects an inverted temporal range", async () => {
   });
 });
 
+// Shaped like a postgres.js fragment; validation never executes it.
+const on = Object.assign(Promise.resolve(), { strings: [""] });
+
 test("rejects a join whose condition is not a postgres.js fragment", async () => {
   await assert.rejects(
     () =>
       fakeIndex().search({
-        join: { table: "app.doc", on: "joined.id = hit.name" },
+        join: {
+          table: "app.doc",
+          on: "joined.id = hit.name",
+          columns: ["title"],
+        },
       } as never),
     /join\.on: expected a postgres\.js fragment/,
   );
-  await rejects({ join: { table: "app.doc" } });
-  await rejects({ join: { table: "", on: Promise.resolve() } });
+  await rejects({ join: { table: "app.doc", columns: ["title"] } });
+  await rejects({ join: { table: "", on, columns: ["title"] } });
+});
+
+test("a join requires columns that are named, unqualified, and unique", async () => {
+  await rejects({ join: { table: "app.doc", on } });
+  await rejects({ join: { table: "app.doc", on, columns: [] } });
+  await rejects({ join: { table: "app.doc", on, columns: [""] } });
+  await rejects({ join: { table: "app.doc", on, columns: ["a", "a"] } });
+  await assert.rejects(
+    () =>
+      fakeIndex().search({
+        join: { table: "app.doc", on, columns: ["hit.content"] },
+      } as never),
+    /join\.columns\.0: expected a column name without a table qualifier/,
+  );
+});
+
+test("rejects a joined column named like a search result field", async () => {
+  for (const column of [
+    "id",
+    "content",
+    "meta",
+    "tree",
+    "temporal",
+    "name",
+    "has_embedding",
+    "hasEmbedding",
+    "version",
+    "version_hash",
+    "versionHash",
+    "created_at",
+    "createdAt",
+    "updated_at",
+    "updatedAt",
+    "score",
+  ]) {
+    await assert.rejects(
+      () =>
+        fakeIndex().search({
+          join: { table: "app.doc", on, columns: ["title", column] },
+        } as never),
+      /join\.columns\.1: a joined column may not share a name with a search result field/,
+      column,
+    );
+  }
 });

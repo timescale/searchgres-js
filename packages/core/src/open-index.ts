@@ -115,9 +115,14 @@ export interface TransactionIndex {
    * Search within the transaction. `semantic` embeds through the model while
    * the transaction is open; prefer a precomputed `vector` here.
    */
-  search<Joined = Record<string, unknown>>(
-    options: SearchOptions & { readonly join: SearchJoin },
-  ): Promise<readonly JoinedSearchResult<Joined>[]>;
+  search<Row extends object = Record<string, unknown>>(
+    options: SearchOptions & {
+      readonly join: SearchJoin<Row> & { readonly type: "inner" };
+    },
+  ): Promise<readonly JoinedSearchResult<Row, "inner">[]>;
+  search<Row extends object = Record<string, unknown>>(
+    options: SearchOptions & { readonly join: SearchJoin<Row> },
+  ): Promise<readonly JoinedSearchResult<Row>[]>;
   search(options?: SearchOptions): Promise<readonly SearchResult[]>;
   get(id: string): Promise<StoredRecord>;
   getByName(tree: string, name: string): Promise<StoredRecord>;
@@ -318,12 +323,17 @@ export class Index implements TransactionIndex {
   /**
    * Search the index. The retrieval mode is inferred from the supplied arms:
    * `semantic`/`vector` only, `fulltext` only, both (hybrid RRF), or neither
-   * (filter-only listing). With `join`, each hit also carries the matching row
-   * of another table as `joined`, read in the same statement.
+   * (filter-only listing). With `join`, each hit also carries the selected
+   * columns of another table as fields, read in the same statement.
    */
-  search<Joined = Record<string, unknown>>(
-    options: SearchOptions & { readonly join: SearchJoin },
-  ): Promise<readonly JoinedSearchResult<Joined>[]>;
+  search<Row extends object = Record<string, unknown>>(
+    options: SearchOptions & {
+      readonly join: SearchJoin<Row> & { readonly type: "inner" };
+    },
+  ): Promise<readonly JoinedSearchResult<Row, "inner">[]>;
+  search<Row extends object = Record<string, unknown>>(
+    options: SearchOptions & { readonly join: SearchJoin<Row> },
+  ): Promise<readonly JoinedSearchResult<Row>[]>;
   search(options?: SearchOptions): Promise<readonly SearchResult[]>;
   async search(options?: SearchOptions): Promise<readonly SearchResult[]> {
     return runIndexOperation(this, "searchgres.search", (span) =>

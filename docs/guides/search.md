@@ -222,11 +222,12 @@ defaults to `"desc"`.
 ## Join hits with your own tables
 
 When the rest of each row lives in another table, pass `join` and `search()`
-reads it in the same statement. Each hit comes back with the matching row as
-`joined`:
+reads it in the same statement. The columns you name are added to each hit:
 
 ```ts
-const hits = await index.search<{ title: string; url: string }>({
+type Doc = { title: string; url: string; published_at: Date };
+
+const hits = await index.search<Doc>({
   semantic: userQuestion,
   fulltext: userQuestion,
   filter: { tree: "docs.api" },
@@ -234,11 +235,12 @@ const hits = await index.search<{ title: string; url: string }>({
   join: {
     table: "app.document",
     on: sql`joined.id = (hit.meta->>'document_id')::bigint`,
+    columns: ["title", "url", "published_at"],
   },
 });
 
 for (const hit of hits) {
-  console.log(hit.score, hit.content, hit.joined?.title);
+  console.log(hit.score, hit.content, hit.title, hit.url);
 }
 ```
 
@@ -249,17 +251,29 @@ for (const hit of hits) {
   The hit has the columns `id`, `content`, `meta`, `tree`, `temporal`, `name`,
   `has_embedding`, `version`, `version_hash`, `created_at`, `updated_at`, and
   `score`. Values you interpolate are bound as parameters.
+- **`columns`** lists the columns of the table to select. It is required. Each
+  one becomes a field of the same name on every hit, with the type your
+  postgres.js connection gives it (a `timestamptz` is a `Date`).
 - **`type`** is `"left"` (the default) or `"inner"`. A left join keeps every
-  hit and sets `joined` to `null` when no row matches. An inner join drops
-  those hits.
+  hit and sets the joined columns to `null` when no row matches. An inner join
+  drops those hits.
 
-Hits keep the order of the search without a join. Three things differ from a
-join you write by hand:
+Hits keep the order of the search without a join.
 
-- **`joined` is JSON.** The row is read with `to_jsonb`, so timestamps are ISO
-  strings and `bigint` and `numeric` values are JSON numbers. The type
-  argument to `search<T>()` describes that shape; it is not checked at run
-  time.
+The type argument describes the selected columns. `search<Doc>()` returns
+`SearchResult & Doc` for an inner join. For a left join every field of `Doc`
+can also be `null`. `columns` must be keys of `Doc`, which the compiler
+checks. It does not check the reverse, so list every key `Doc` declares.
+
+Four rules to know:
+
+- **A column may not share a name with a result field.** `id`, `content`,
+  `meta`, `tree`, `temporal`, `name`, `version`, `score`, and the snake_case
+  and camelCase forms of `hasEmbedding`, `versionHash`, `createdAt`, and
+  `updatedAt` are rejected with `InvalidInputError`. To read such a column,
+  expose it under another name through a view.
+- **A left-join miss and a row of nulls look the same.** Select a `not null`
+  column, such as the key, when you need to tell them apart.
 - **`limit` applies before the join.** The search picks its top `limit` hits,
   then the join runs. An inner join can return fewer rows than `limit`, and a
   hit that matches several rows appears once per row.

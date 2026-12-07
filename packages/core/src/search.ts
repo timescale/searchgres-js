@@ -116,19 +116,62 @@ function isFragment(value: unknown): value is postgres.Fragment {
   );
 }
 
+/**
+ * Keys a joined column may not use, because a search result already has them:
+ * the routine's own column names and the camelCase names on
+ * {@link SearchResult}.
+ */
+const RESERVED_RESULT_KEYS: ReadonlySet<string> = new Set([
+  "id",
+  "content",
+  "meta",
+  "tree",
+  "temporal",
+  "name",
+  "has_embedding",
+  "hasEmbedding",
+  "version",
+  "version_hash",
+  "versionHash",
+  "created_at",
+  "createdAt",
+  "updated_at",
+  "updatedAt",
+  "score",
+]);
+
 const joinSchema = z.strictObject({
   table: nonEmptyString,
   on: z.custom<postgres.Fragment>(isFragment, {
     error: "expected a postgres.js fragment, such as sql`joined.id = hit.name`",
   }),
   type: z.enum(["left", "inner"]).optional(),
+  columns: z
+    .array(
+      nonEmptyString
+        .refine(
+          (name) => !name.includes("."),
+          "expected a column name without a table qualifier",
+        )
+        .refine(
+          (name) => !RESERVED_RESULT_KEYS.has(name),
+          "a joined column may not share a name with a search result field",
+        ),
+    )
+    .min(1)
+    .max(100)
+    .refine(
+      (names) => new Set(names).size === names.length,
+      "column names must be unique",
+    )
+    .readonly(),
 });
 
 /**
- * Joins each search hit with rows of another table in the same statement.
- * See {@link SearchOptions}.
+ * Joins each search hit with rows of another table in the same statement and
+ * adds the chosen columns to each result. `Row` is the shape of those columns.
  */
-export interface SearchJoin {
+export interface SearchJoin<Row extends object = Record<string, unknown>> {
   /**
    * The table to join, optionally schema-qualified (`"app.document"`). It is
    * quoted as an identifier, never interpolated as SQL.
@@ -142,10 +185,16 @@ export interface SearchJoin {
    */
   readonly on: postgres.Fragment;
   /**
-   * `"left"` (default) keeps every hit, with `joined: null` when no row
-   * matches. `"inner"` drops hits without a match.
+   * `"left"` (default) keeps every hit; its joined columns are `null` when no
+   * row matches. `"inner"` drops hits without a match.
    */
   readonly type?: "left" | "inner";
+  /**
+   * The columns of the joined table to select, by name. Each is quoted as an
+   * identifier and becomes a field of the same name on every result. A name
+   * may not repeat a search result field such as `id`, `content`, or `name`.
+   */
+  readonly columns: readonly (keyof Row & string)[];
 }
 
 const searchOptionsSchema = z
@@ -242,18 +291,20 @@ export interface SearchResult {
 }
 
 /**
- * One hit of a search with a `join`: the record, its score, and the matching
- * row of the joined table. A hit appears once per matching row.
+ * One hit of a search with a `join`: the record, its score, and the selected
+ * columns of the joined table as fields. A hit appears once per matching row.
+ *
+ * With a left join (the default) every joined field can be `null`, because a
+ * hit without a match is kept. With `type: "inner"` the fields are `Row`'s own.
+ * `Row` is not checked at run time: list in `columns` every key it declares.
  */
-export interface JoinedSearchResult<Joined = Record<string, unknown>>
-  extends SearchResult {
-  /**
-   * The joined row as JSON (`to_jsonb`), keyed by column name: timestamps are
-   * ISO strings, and `bigint`/`numeric` values are JSON numbers. `null` when a
-   * left join finds no match.
-   */
-  readonly joined: Joined | null;
-}
+export type JoinedSearchResult<
+  Row extends object = Record<string, unknown>,
+  Type extends "left" | "inner" = "left",
+> = SearchResult &
+  (Type extends "inner"
+    ? Readonly<Row>
+    : { readonly [K in keyof Row]: Row[K] | null });
 
 interface SearchRow {
   readonly id: string;
@@ -268,7 +319,6 @@ interface SearchRow {
   readonly created_at: Date;
   readonly updated_at: Date | null;
   readonly score: number;
-  readonly joined?: Record<string, unknown> | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -506,8 +556,8 @@ export async function search(
         sql<SearchRow[]>`
           select hit.id, hit.content, hit.meta, hit.tree, hit.temporal,
                  hit.name, hit.has_embedding, hit.version, hit.version_hash,
-                 hit.created_at, hit.updated_at, hit.score,
-                 pg_catalog.to_jsonb(joined) as joined
+                 hit.created_at, hit.updated_at, hit.score
+                 ${joinedColumns(index, opts.join.columns)}
           from ${call} with ordinality as hit
           ${opts.join.type === "inner" ? sql`inner join` : sql`left join`}
             ${sql(opts.join.table)} as joined on (${opts.join.on})
@@ -516,8 +566,11 @@ export async function search(
     index.schema,
   );
 
+  const columns = opts.join?.columns;
   const results =
-    opts.join === undefined ? rows.map(mapRow) : rows.map(mapJoinedRow);
+    columns === undefined
+      ? rows.map(mapRow)
+      : rows.map((row) => mapJoinedRow(row, columns));
   span.setAttribute("searchgres.result.count", results.length);
   return results;
 }
@@ -615,8 +668,28 @@ function mapRow(row: SearchRow): SearchResult {
   };
 }
 
-function mapJoinedRow(row: SearchRow): JoinedSearchResult {
-  return { ...mapRow(row), joined: row.joined ?? null };
+/** `, joined."a", joined."b"`: each selected column, quoted. */
+function joinedColumns(
+  index: Index,
+  columns: readonly string[],
+): postgres.Fragment {
+  const { sql } = index;
+  return columns.reduce<postgres.Fragment>(
+    (list, column) => sql`${list}, joined.${sql(column)}`,
+    sql``,
+  );
+}
+
+function mapJoinedRow(
+  row: SearchRow,
+  columns: readonly string[],
+): SearchResult {
+  const joined: Record<string, unknown> = {};
+  for (const column of columns) {
+    joined[column] = (row as unknown as Record<string, unknown>)[column];
+  }
+  // The record's fields go last: a reserved name can never be overwritten.
+  return { ...joined, ...mapRow(row) };
 }
 
 function throwInvalidFilter(message: string): never {

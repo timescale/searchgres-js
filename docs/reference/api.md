@@ -252,22 +252,27 @@ type Filter =
   | { regexp: string };
 ```
 
-With `join`, `search<Joined>(options)` returns
-`Promise<readonly JoinedSearchResult<Joined>[]>`: each `SearchResult` plus
-`joined`, the matching row of another table, read in the same statement. See
+With `join`, `search<Row>(options)` adds the selected columns of another
+table to each result, read in the same statement. It returns
+`Promise<readonly JoinedSearchResult<Row>[]>`, or
+`JoinedSearchResult<Row, "inner">[]` when `join.type` is `"inner"`. See
 [Join hits with your own tables](../guides/search.md#join-hits-with-your-own-tables).
 
 ```ts
-type SearchJoin = {
-  table: string;            // "table" or "schema.table"; quoted as an identifier
-  on: postgres.Fragment;    // sql`joined.id = hit.name`; aliases are hit and joined
-  type?: "left" | "inner";  // default "left"
+type SearchJoin<Row = Record<string, unknown>> = {
+  table: string;                 // "table" or "schema.table"; quoted as an identifier
+  on: postgres.Fragment;         // sql`joined.id = hit.name`; aliases are hit and joined
+  columns: readonly (keyof Row)[]; // 1 to 100 columns to select; quoted as identifiers
+  type?: "left" | "inner";       // default "left"
 };
 
-type JoinedSearchResult<Joined = Record<string, unknown>> = SearchResult & {
-  joined: Joined | null;    // to_jsonb(row); null when a left join finds no match
-};
+// inner: SearchResult & Row
+// left:  SearchResult & { [K in keyof Row]: Row[K] | null }
+type JoinedSearchResult<Row, Type extends "left" | "inner" = "left">;
 ```
+
+A joined column may not be named like a `SearchResult` field, in snake_case or
+camelCase. That throws [`InvalidInputError`](errors.md).
 
 Search option contracts:
 
