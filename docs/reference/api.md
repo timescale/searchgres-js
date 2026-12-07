@@ -230,6 +230,9 @@ type SearchOptions = {
   order?: "asc" | "desc";
   after?: string;              // record id (UUIDv7) to continue past
   before?: string;             // record id (UUIDv7) to stop before
+
+  // join each hit with rows of another table
+  join?: SearchJoin;
 };
 
 type Filter =
@@ -249,16 +252,20 @@ type Filter =
   | { regexp: string };
 ```
 
-`searchSource(options?) → Promise<SearchSource>` takes the same options and
-runs no search. It validates them, embeds `semantic` text, and returns
-`{ from }`, a postgres.js fragment for the `from` clause of your own query, so
-hits can be joined with other tables in one statement. See
+With `join`, `search<Joined>(options)` returns
+`Promise<readonly JoinedSearchResult<Joined>[]>`: each `SearchResult` plus
+`joined`, the matching row of another table, read in the same statement. See
 [Join hits with your own tables](../guides/search.md#join-hits-with-your-own-tables).
 
 ```ts
-type SearchSource = {
-  from: postgres.Fragment; // id, content, meta, tree, temporal, name, has_embedding,
-                           // version, version_hash, created_at, updated_at, score
+type SearchJoin = {
+  table: string;            // "table" or "schema.table"; quoted as an identifier
+  on: postgres.Fragment;    // sql`joined.id = hit.name`; aliases are hit and joined
+  type?: "left" | "inner";  // default "left"
+};
+
+type JoinedSearchResult<Joined = Record<string, unknown>> = SearchResult & {
+  joined: Joined | null;    // to_jsonb(row); null when a left join finds no match
 };
 ```
 

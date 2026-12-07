@@ -105,6 +105,49 @@ const filterSchema: z.ZodType<FilterNode, FilterNode> = z.lazy(() =>
  */
 export type Filter = z.input<typeof filterSchema>;
 
+/**
+ * A postgres.js fragment is a lazy query object carrying its template strings.
+ * Never read `then` here: that is what executes one.
+ */
+function isFragment(value: unknown): value is postgres.Fragment {
+  return (
+    value instanceof Promise &&
+    Array.isArray((value as { strings?: unknown }).strings)
+  );
+}
+
+const joinSchema = z.strictObject({
+  table: nonEmptyString,
+  on: z.custom<postgres.Fragment>(isFragment, {
+    error: "expected a postgres.js fragment, such as sql`joined.id = hit.name`",
+  }),
+  type: z.enum(["left", "inner"]).optional(),
+});
+
+/**
+ * Joins each search hit with rows of another table in the same statement.
+ * See {@link SearchOptions}.
+ */
+export interface SearchJoin {
+  /**
+   * The table to join, optionally schema-qualified (`"app.document"`). It is
+   * quoted as an identifier, never interpolated as SQL.
+   */
+  readonly table: string;
+  /**
+   * The join condition, as a fragment from the same postgres.js `sql`. Refer
+   * to the search hit as `hit` (columns `id`, `content`, `meta`, `tree`,
+   * `temporal`, `name`, `score`, ...) and to the joined table as `joined`.
+   * Interpolated values are bound as parameters.
+   */
+  readonly on: postgres.Fragment;
+  /**
+   * `"left"` (default) keeps every hit, with `joined: null` when no row
+   * matches. `"inner"` drops hits without a match.
+   */
+  readonly type?: "left" | "inner";
+}
+
 const searchOptionsSchema = z
   .strictObject({
     semantic: nonEmptyString.optional(),
@@ -120,6 +163,7 @@ const searchOptionsSchema = z
     order: z.enum(["asc", "desc"]).optional(),
     after: z.uuidv7({ error: "expected a UUIDv7" }).optional(),
     before: z.uuidv7({ error: "expected a UUIDv7" }).optional(),
+    join: joinSchema.optional(),
   })
   .superRefine((options, context) => {
     const hasSemantic =
@@ -197,6 +241,20 @@ export interface SearchResult {
   readonly score: number;
 }
 
+/**
+ * One hit of a search with a `join`: the record, its score, and the matching
+ * row of the joined table. A hit appears once per matching row.
+ */
+export interface JoinedSearchResult<Joined = Record<string, unknown>>
+  extends SearchResult {
+  /**
+   * The joined row as JSON (`to_jsonb`), keyed by column name: timestamps are
+   * ISO strings, and `bigint`/`numeric` values are JSON numbers. `null` when a
+   * left join finds no match.
+   */
+  readonly joined: Joined | null;
+}
+
 interface SearchRow {
   readonly id: string;
   readonly content: string;
@@ -210,6 +268,7 @@ interface SearchRow {
   readonly created_at: Date;
   readonly updated_at: Date | null;
   readonly score: number;
+  readonly joined?: Record<string, unknown> | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -383,66 +442,12 @@ function rangeLiteral(range: TemporalRange): string {
 // execution
 // ---------------------------------------------------------------------------
 
-/**
- * A search prepared for use inside a caller's own query, from
- * {@link Index.searchSource}.
- */
-export interface SearchSource {
-  /**
-   * A postgres.js fragment for a `from` clause: a call to the index's search
-   * routine with every argument bound. Give it an alias and join it like a
-   * table. It returns the columns `id`, `content`, `meta`, `tree`, `temporal`,
-   * `name`, `has_embedding`, `version`, `version_hash`, `created_at`,
-   * `updated_at`, and `score`.
-   */
-  readonly from: postgres.Fragment;
-}
-
 /** Run a search against the index, embedding `semantic` text when needed. */
 export async function search(
   index: Index,
   options: SearchOptions,
   span: Span,
 ): Promise<readonly SearchResult[]> {
-  const source = await prepareSearch(index, options, span);
-  const { sql } = index;
-  const rows = await runSearch(
-    sql<SearchRow[]>`
-      select id, content, meta, tree, temporal, name, has_embedding,
-             version, version_hash, created_at, updated_at, score
-      from ${source.from}
-    `,
-    index.schema,
-  );
-
-  const results = rows.map(mapRow);
-  span.setAttribute("searchgres.result.count", results.length);
-  return results;
-}
-
-/**
- * Validate the options, embed `semantic` text when needed, and return the
- * search as a `from`-clause fragment without running it.
- */
-export async function searchSource(
-  index: Index,
-  options: SearchOptions,
-  span: Span,
-): Promise<SearchSource> {
-  return prepareSearch(index, options, span);
-}
-
-/**
- * Shared front half of {@link search} and {@link searchSource}: everything up
- * to, but not including, the round trip that runs the search routine. The
- * fragment is returned inside an object on purpose: a postgres.js fragment is
- * thenable, so resolving a promise with one would execute it.
- */
-async function prepareSearch(
-  index: Index,
-  options: SearchOptions,
-  span: Span,
-): Promise<SearchSource> {
   if (isRecord(options) && options.filter !== undefined) {
     guardFilterShape(options.filter);
   }
@@ -466,6 +471,7 @@ async function prepareSearch(
           ? "keyword"
           : "filter",
     "searchgres.search.has_filter": opts.filter !== undefined,
+    "searchgres.search.has_join": opts.join !== undefined,
   });
 
   const filterJson =
@@ -482,11 +488,38 @@ async function prepareSearch(
     vector = JSON.stringify(await embedQuery(index, opts.semantic));
   }
 
-  return {
-    from: hybrid
-      ? hybridCall(index, opts, filterJson, vector as string)
-      : singleCall(index, opts, filterJson, vector, ranked),
-  };
+  const call = hybrid
+    ? hybridCall(index, opts, filterJson, vector as string)
+    : singleCall(index, opts, filterJson, vector, ranked);
+
+  const { sql } = index;
+  const rows = await runSearch(
+    opts.join === undefined
+      ? sql<SearchRow[]>`
+          select id, content, meta, tree, temporal, name, has_embedding,
+                 version, version_hash, created_at, updated_at, score
+          from ${call}
+        `
+      : // `with ordinality` numbers the routine's rows in the order it returns
+        // them, so the ranking survives the join. The routines are plpgsql, so
+        // there is no inlining for it to prevent.
+        sql<SearchRow[]>`
+          select hit.id, hit.content, hit.meta, hit.tree, hit.temporal,
+                 hit.name, hit.has_embedding, hit.version, hit.version_hash,
+                 hit.created_at, hit.updated_at, hit.score,
+                 pg_catalog.to_jsonb(joined) as joined
+          from ${call} with ordinality as hit
+          ${opts.join.type === "inner" ? sql`inner join` : sql`left join`}
+            ${sql(opts.join.table)} as joined on (${opts.join.on})
+          order by hit.ordinality
+        `,
+    index.schema,
+  );
+
+  const results =
+    opts.join === undefined ? rows.map(mapRow) : rows.map(mapJoinedRow);
+  span.setAttribute("searchgres.result.count", results.length);
+  return results;
 }
 
 function singleCall(
@@ -580,6 +613,10 @@ function mapRow(row: SearchRow): SearchResult {
     updatedAt: row.updated_at,
     score: row.score,
   };
+}
+
+function mapJoinedRow(row: SearchRow): JoinedSearchResult {
+  return { ...mapRow(row), joined: row.joined ?? null };
 }
 
 function throwInvalidFilter(message: string): never {

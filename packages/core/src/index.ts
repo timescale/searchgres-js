@@ -48,9 +48,10 @@ export type {
 } from "./records.ts";
 export type {
   Filter,
+  JoinedSearchResult,
+  SearchJoin,
   SearchOptions,
   SearchResult,
-  SearchSource,
   TemporalRange,
   Timestamp,
 } from "./search.ts";

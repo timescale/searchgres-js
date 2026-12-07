@@ -257,7 +257,6 @@ test("public index operations emit one domain span with safe useful attributes",
       content: "private patched content",
     });
     await index.search({ filter: { tree: "docs" } });
-    await index.searchSource({ fulltext: "docs" });
     await index.moveTree("docs", "moved", { dryRun: true });
     await index.copyTree("docs", "copied", { dryRun: true });
     await index.deleteTree("docs", { dryRun: true });
@@ -305,7 +304,6 @@ test("public index operations emit one domain span with safe useful attributes",
       "searchgres.record.get_by_name",
       "searchgres.record.patch",
       "searchgres.search",
-      "searchgres.search.source",
       "searchgres.tree.move",
       "searchgres.tree.copy",
       "searchgres.tree.delete",
@@ -335,21 +333,13 @@ test("public index operations emit one domain span with safe useful attributes",
     assert.equal(deletedMany?.attributes["searchgres.batch.size"], 2);
     assert.equal(deletedMany?.attributes["searchgres.result.count"], 2);
 
-    const source = operation("searchgres.search.source");
-    assert.equal(source?.attributes["searchgres.search.mode"], "keyword");
-    assert.ok(source);
-    assert.equal(
-      sqlChildren(source.spanContext().spanId).length,
-      0,
-      "searchSource must not run SQL",
-    );
-
     const moved = operation("searchgres.tree.move");
     assert.equal(moved?.attributes["searchgres.tree.dry_run"], true);
 
     const searched = operation("searchgres.search");
     assert.equal(searched?.attributes["searchgres.search.mode"], "filter");
     assert.equal(searched?.attributes["searchgres.search.has_filter"], true);
+    assert.equal(searched?.attributes["searchgres.search.has_join"], false);
     assert.ok(searched);
     assert.ok(
       sqlChildren(searched.spanContext().spanId).length > 0,

@@ -221,46 +221,54 @@ defaults to `"desc"`.
 
 ## Join hits with your own tables
 
-`search()` returns records. When the rest of each row lives in another table,
-`searchSource()` lets one statement search and join. It takes the same options
-as `search()`, validates them, embeds `semantic` text, and returns a fragment
-for the `from` clause of your own postgres.js query instead of running the
-search:
+When the rest of each row lives in another table, pass `join` and `search()`
+reads it in the same statement. Each hit comes back with the matching row as
+`joined`:
 
 ```ts
-const hits = await index.searchSource({
+const hits = await index.search<{ title: string; url: string }>({
   semantic: userQuestion,
   fulltext: userQuestion,
   filter: { tree: "docs.api" },
   limit: 20,
+  join: {
+    table: "app.document",
+    on: sql`joined.id = (hit.meta->>'document_id')::bigint`,
+  },
 });
 
-const rows = await sql`
-  select d.title, d.url, s.content, s.score
-  from ${hits.from} as s
-  join app.document d on d.id = (s.meta->>'document_id')::bigint
-  order by s.score desc
-`;
+for (const hit of hits) {
+  console.log(hit.score, hit.content, hit.joined?.title);
+}
 ```
 
-The fragment is a call to the index's search routine with every argument
-bound. It returns these columns: `id`, `content`, `meta`, `tree`, `temporal`,
-`name`, `has_embedding`, `version`, `version_hash`, `created_at`, `updated_at`,
-and `score`.
+- **`table`** is the table to join, with an optional schema. It is quoted as
+  an identifier.
+- **`on`** is the join condition, written with the same postgres.js `sql` the
+  index uses. Refer to the search hit as `hit` and to the table as `joined`.
+  The hit has the columns `id`, `content`, `meta`, `tree`, `temporal`, `name`,
+  `has_embedding`, `version`, `version_hash`, `created_at`, `updated_at`, and
+  `score`. Values you interpolate are bound as parameters.
+- **`type`** is `"left"` (the default) or `"inner"`. A left join keeps every
+  hit and sets `joined` to `null` when no row matches. An inner join drops
+  those hits.
 
-- **Order the outer query.** A join does not keep the routine's row order. Use
-  `order by s.score desc` for a ranked search and `order by s.id` for a
-  filter-only listing.
-- **`limit` applies before the join.** The routine returns its top `limit`
-  hits, then your join and `where` clause run. An inner join or a predicate on
-  the joined table can leave fewer rows. Raise `limit` if you need a set
-  number after the join.
-- **Use the same `sql`.** Run the query on the pool the index was opened with,
-  or call `index.with(tx).searchSource()` and run it on `tx`.
-- **The query is yours.** Rows keep the snake_case column names above, and a
-  pattern PostgreSQL rejects (`lquery`, `ltxtquery`, `regexp`,
-  `metaPredicate`) raises a raw PostgreSQL error rather than
-  `InvalidInputError`.
+Hits keep the order of the search without a join. Three things differ from a
+join you write by hand:
+
+- **`joined` is JSON.** The row is read with `to_jsonb`, so timestamps are ISO
+  strings and `bigint` and `numeric` values are JSON numbers. The type
+  argument to `search<T>()` describes that shape; it is not checked at run
+  time.
+- **`limit` applies before the join.** The search picks its top `limit` hits,
+  then the join runs. An inner join can return fewer rows than `limit`, and a
+  hit that matches several rows appears once per row.
+- **`on` is your SQL.** Keep it to a condition on indexed columns of the
+  joined table. A table or column PostgreSQL cannot find raises a PostgreSQL
+  error, not `InvalidInputError`.
+
+Inside a transaction, use `index.with(tx).search({ join })` and build `on`
+with `tx`.
 
 Next: [Build a RAG retriever](rag.md) or
 [Manage records and trees](records-and-trees.md).

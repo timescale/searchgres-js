@@ -222,16 +222,14 @@ test("rejects an inverted temporal range", async () => {
   });
 });
 
-test("searchSource validates options like search, before any SQL", async () => {
-  for (const options of [
-    { semantic: "hello", vector: [1, 0, 0, 0] },
-    { fulltext: "hello", order: "asc" },
-    { filter: { regexp: "throttl" } },
-    { limit: 0 },
-  ]) {
-    await assert.rejects(
-      () => fakeIndex().searchSource(options as never),
-      InvalidInputError,
-    );
-  }
+test("rejects a join whose condition is not a postgres.js fragment", async () => {
+  await assert.rejects(
+    () =>
+      fakeIndex().search({
+        join: { table: "app.doc", on: "joined.id = hit.name" },
+      } as never),
+    /join\.on: expected a postgres\.js fragment/,
+  );
+  await rejects({ join: { table: "app.doc" } });
+  await rejects({ join: { table: "", on: Promise.resolve() } });
 });
