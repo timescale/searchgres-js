@@ -5,6 +5,10 @@ import { randomUUID } from "node:crypto";
 const command = Bun.argv.slice(2);
 if (!command.length)
   throw new Error("usage: with-postgres.ts <command> [args...]");
+const major = process.env.SEARCHGRES_TEST_PG_MAJOR ?? "18";
+if (major !== "18" && major !== "19")
+  throw new Error("SEARCHGRES_TEST_PG_MAJOR must be 18 or 19");
+const image = `searchgres-postgres-pg${major}`;
 const container = `searchgres-test-${randomUUID()}`;
 const root = `${import.meta.dir}/..`;
 function run(args: string[], capture = false) {
@@ -19,7 +23,17 @@ function run(args: string[], capture = false) {
 }
 let status = 1;
 try {
-  run(["./bun", "run", "pg:build"]);
+  run([
+    "docker",
+    "build",
+    "--build-arg",
+    `PG_MAJOR=${major}`,
+    "-t",
+    image,
+    "-f",
+    "docker/Dockerfile.postgres",
+    "docker/",
+  ]);
   run([
     "docker",
     "run",
@@ -31,7 +45,7 @@ try {
     "POSTGRES_HOST_AUTH_METHOD=trust",
     "-p",
     "127.0.0.1::5432",
-    "searchgres-postgres",
+    image,
   ]);
   const address = run(["docker", "port", container, "5432/tcp"], true).split(
     "\n",

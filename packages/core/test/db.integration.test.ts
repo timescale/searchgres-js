@@ -5,6 +5,7 @@ import {
   type ExtensionRequirement,
   ensureExtension,
   ensureExtensions,
+  REQUIRED_EXTENSIONS,
 } from "../src/db/extensions.ts";
 import { acquireAdvisoryLock, advisoryLockKey } from "../src/db/lock.ts";
 import {
@@ -20,8 +21,8 @@ import { connect } from "./support/db.ts";
 
 let sql: Sql;
 const requiredExtensions = [
-  { name: "vector", minimumVersion: "0.8.0" },
-  { name: "pg_textsearch", minimumVersion: "1.4.0" },
+  { name: "vector", minimumVersion: "0.8.7" },
+  { name: "pg_textsearch", minimumVersion: "1.6.1" },
   { name: "ltree", minimumVersion: "1.3.0" },
 ] as const satisfies readonly ExtensionRequirement[];
 
@@ -33,9 +34,17 @@ after(async () => {
   await sql.end();
 });
 
-test("accepts PostgreSQL 18", async () => {
+test("accepts PostgreSQL 18 or newer and connects to the selected test major", async () => {
   const version = await ensurePostgresVersion(sql);
   assert.ok(version >= MINIMUM_POSTGRES_VERSION_NUM);
+  const expected = process.env.SEARCHGRES_TEST_PG_MAJOR;
+  if (expected !== undefined) {
+    assert.equal(Math.trunc(version / 10_000), Number(expected));
+  }
+});
+
+test("requires the supported extension versions", () => {
+  assert.deepEqual(REQUIRED_EXTENSIONS, requiredExtensions);
 });
 
 test("ensures supplied extensions with an empty search path", async () => {

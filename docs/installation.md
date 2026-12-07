@@ -33,12 +33,12 @@ examples directly with Node requires Node 22.18 or newer.
 
 ## PostgreSQL
 
-searchgres.js targets **PostgreSQL 18** and requires three extensions:
+searchgres.js targets **PostgreSQL 18 and 19** and requires three extensions:
 
 | Extension | Provides | Minimum version |
 | --- | --- | --- |
-| [`pgvector`](https://github.com/pgvector/pgvector) | `vector` / `halfvec` columns and HNSW cosine indexes | 0.8.0 |
-| [`pg_textsearch`](https://github.com/timescale/pg_textsearch) | BM25 index and ranking | 1.4.0 |
+| [`pgvector`](https://github.com/pgvector/pgvector) | `vector` / `halfvec` columns and HNSW cosine indexes | 0.8.7 |
+| [`pg_textsearch`](https://github.com/timescale/pg_textsearch) | BM25 index and ranking | 1.6.1 |
 | `ltree` | Hierarchical tree paths (ships with PostgreSQL) | 1.3.0 |
 | [`pg_vectorsearch`](https://github.com/timescale/pg_vectorsearch) *(optional)* | Experimental PRISM cosine indexes (required only when `vectorIndex.method === "prism"`) | 0.1.0 |
 
@@ -57,6 +57,27 @@ Two requirements are worth calling out up front:
   installed in `public`, throwing [`ExtensionError`](reference/errors.md) if one
   is missing or lives in another schema.
 
+### Upgrading existing databases
+
+The minimum extension versions apply to both PostgreSQL majors.
+`ensureExtensions()` installs missing extensions but does not upgrade existing
+ones. `createIndex()`, `openIndex()`, and `migrateIndex()` verify the installed
+versions; upgrading a searchgres.js schema does not upgrade extensions. Arrange
+extension upgrades with your database operator before using this release.
+
+For pg_textsearch 1.4 to 1.6, rebuild indexes affected by older parallel-build
+or VACUUM bugs. Indexes built before 1.5 also need a rebuild for complete
+negative Boolean query results. The newer binary can change an index format
+that older replicas or a rollback binary cannot read, even before the extension
+SQL is updated. Upgrade all servers that use an index before a newer server
+changes it. Read the [pg_textsearch 1.6.1 upgrade guide](https://github.com/timescale/pg_textsearch/blob/v1.6.1/UPGRADING.md),
+including its version notes, before replacing the library or upgrading replicas.
+
+A PostgreSQL major version change also requires a separate data migration plan.
+searchgres.js schema migration does not perform a PostgreSQL major upgrade, and
+support for such an upgrade is not claimed here. A Compose database volume
+cannot be automatically upgraded by changing the image.
+
 ### Privileges
 
 Call `ensureExtensions(sql)` (or run `CREATE EXTENSION` directly) with a role
@@ -66,9 +87,8 @@ used with `createIndex()` only needs permission to create schemas and objects.
 ## Production PostgreSQL with Tiger Cloud
 
 [Tiger Cloud](https://www.tigerdata.com/cloud) is a turnkey managed PostgreSQL
-option for production searchgres.js workloads. PostgreSQL 18 and all three required
-extensions—`pgvector`, `pg_textsearch`, and `ltree`—are available on the
-platform, so you do not need to build or operate a custom database image.
+option for production searchgres.js workloads. Check the available PostgreSQL
+and extension versions with your provider against the requirements above.
 
 Create a Tiger Cloud service, copy its PostgreSQL connection string into your
 application's `DATABASE_URL`, and use it with `postgres.js` normally:
@@ -87,8 +107,8 @@ For production concerns beyond database provisioning, see
 
 ## Database-only setup with Docker
 
-The repository includes a Dockerfile that builds PostgreSQL 18 with all three
-extensions and the required preload configuration. Use it when you want to run
+The repository includes a Dockerfile that defaults to PostgreSQL 18 with all
+three extensions and the required preload configuration. Use it when you want to run
 the core library against a local database while managing the application and
 embedding provider yourself.
 

@@ -63,8 +63,8 @@ requirement. Choose searchgres.js when you want excellent hybrid and structured
 retrieval, SQL, and familiar PostgreSQL operations—and your workload fits on
 Postgres.
 
-searchgres.js requires PostgreSQL 18 with `pgvector`, `pg_textsearch`, and `ltree`
-available in `public`.
+searchgres.js requires PostgreSQL 18 or 19 with `pgvector`, `pg_textsearch`,
+and `ltree` available in `public`.
 
 ## Compared with a hosted search service
 
@@ -117,7 +117,7 @@ does not ship an HTTP server or remote client.
 
 ## Current core boundaries
 
-- PostgreSQL 18 and the three required extensions are mandatory.
+- PostgreSQL 18 or 19 and the three required extensions are mandatory.
 - Data must be represented as records in a searchgres.js index, although SQL,
   triggers, CDC, or application jobs can populate it from existing tables.
 - Chunking, fact extraction, summarization, and reranking are application stages,

@@ -95,7 +95,11 @@ docker compose up -d db ollama model    # dependencies for host workers
 When selecting dependencies only, run `searchgres init` and embedding processing
 from the host. Normal full-text/filter operations do not require provider I/O.
 
-`docker compose down` preserves database/model volumes. `docker compose down -v`
+`docker compose down` preserves database/model volumes. Before rebuilding an
+existing database image with newer extensions, review the
+[extension upgrade notes](../installation.md#upgrading-existing-databases).
+A PostgreSQL major version change cannot automatically upgrade the database volume: plan a separate
+data migration rather than changing the image alone. `docker compose down -v`
 is an explicit destructive reset. Worker restart is bounded to three
 on-failure restarts. Worker shutdown has a 60-second application grace and a
 70-second Compose stop grace; abandoned claims recover through core leases.

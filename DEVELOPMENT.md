@@ -38,10 +38,17 @@ out of core. CLI code can use Bun APIs.
 ./bun run bench:startup
 ```
 
-`check:full` uses `scripts/with-postgres.ts` to build the PostgreSQL 18 image and
-create a unique disposable container on an ephemeral loopback port. It passes
-`TEST_DATABASE_URL` to tests and removes only its own container. It does not
-replace a local `pg:up` database or require port 5432 to be unused.
+`check:full` uses `scripts/with-postgres.ts` to build a PostgreSQL image and
+create a unique disposable container on an ephemeral loopback port. It defaults
+to PostgreSQL 18; set `SEARCHGRES_TEST_PG_MAJOR=19` to test PostgreSQL 19:
+
+```sh
+SEARCHGRES_TEST_PG_MAJOR=19 ./bun run check:full
+```
+
+It passes `TEST_DATABASE_URL` to tests and removes only its own container. It
+does not replace a local `pg:up` database or require port 5432 to be unused.
+The Compose evaluation stack remains on PostgreSQL 18.
 
 For a database you operate yourself:
 

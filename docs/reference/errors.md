@@ -156,7 +156,7 @@ role `CREATE EXTENSION`. See [Install searchgres.js](../installation.md).
 The PostgreSQL server is older than searchgres.js supports. Carries
 `serverVersionNum` and `minimumVersionNum`.
 
-**Recover:** use PostgreSQL 18 or newer.
+**Recover:** use PostgreSQL 18 or 19.
 
 ### `InvalidIndexError` (`INVALID_INDEX`)
 

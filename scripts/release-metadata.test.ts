@@ -31,9 +31,11 @@ test("installer defaults use the canonical repository but retain binary names", 
   expect(installer).toContain(`REPOSITORY="${repository}"`);
   expect(installer).toContain('BINARIES="searchgres"');
   expect(installer).toContain(
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: This string contains shell expansion syntax.
     "${SEARCHGRES_RELEASE_BASE_URL:-https://github.com/${REPOSITORY}/releases/download}",
   );
   expect(installer).toContain(
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: This string contains shell expansion syntax.
     "${SEARCHGRES_LATEST_RELEASE_URL:-https://github.com/${REPOSITORY}/releases/latest}",
   );
 
