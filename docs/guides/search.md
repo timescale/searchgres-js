@@ -219,5 +219,60 @@ with a ranking arm is rejected — ranked results are top-k, not a paginated fee
 `after` and `before` are mutually exclusive UUIDv7 record-id cursors. `order`
 defaults to `"desc"`.
 
+## Join hits with your own tables
+
+`search()` returns records. When the rest of each row lives in another table,
+`searchFragment()` prepares the same search for your own SQL. It takes the
+options of `search()`, validates them, normalizes the filter, embeds
+`semantic` text, and returns `{ hits }` without running anything:
+
+```ts
+const search = await index.searchFragment({
+  semantic: userQuestion,
+  fulltext: userQuestion,
+  limit: 20,
+});
+
+const rows = await sql`
+  select
+    hit.id
+  , hit.score
+  , doc.title
+  from ${search.hits} with ordinality as hit
+  join app.document doc
+    on doc.id = (hit.meta->>'document_id')::bigint
+  where doc.published = ${true}
+  order by hit.ordinality
+`;
+```
+
+searchgres builds the call to the search routine and binds its arguments. The
+outer query, with its joins, projections, filters, and result mapping, is
+yours.
+
+- **`hits` is a lazy postgres.js fragment, not rows.** Nothing is fetched until
+  you run a query that contains it. It is returned on an object because a
+  fragment is thenable: awaiting one directly would execute it.
+- **It has the routine's raw columns, in the driver's types.** `id`,
+  `content`, `meta`, `tree`, `temporal`, `name`, `has_embedding`, `version`,
+  `version_hash`, `created_at`, `updated_at`, and `score`. The names are
+  snake_case, unlike the fields of a `SearchResult`.
+- **Order the outer query.** A join does not keep the routine's row order.
+  Add `with ordinality` after the fragment and `order by hit.ordinality` to
+  keep the ranking, as above.
+- **The search limit applies first.** The routine returns its top `limit`
+  hits, then your joins and filters run. An inner join or a `where` clause can
+  leave fewer rows.
+- **You own the outer query.** That covers its execution, its SQL errors, and
+  its instrumentation. `searchFragment()` itself throws `InvalidInputError`
+  only for what it checks while preparing: the options and the filter shape.
+  A filter pattern PostgreSQL rejects (`lquery`, `ltxtquery`, `regexp`,
+  `metaPredicate`) is found when your query runs, and arrives as a raw
+  PostgreSQL error, not the `InvalidInputError` that `search()` throws. `searchFragment()` emits a `searchgres.search.fragment`
+  span for the preparation only.
+- **Use the same `sql`.** Run the query on the pool the index was opened with.
+  Inside a transaction, call `index.with(tx).searchFragment()` and run the
+  query on `tx`.
+
 Next: [Build a RAG retriever](rag.md) or
 [Manage records and trees](records-and-trees.md).

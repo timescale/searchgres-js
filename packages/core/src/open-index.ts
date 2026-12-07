@@ -54,7 +54,13 @@ import {
   reindexVectorIndex,
   type StoredRecord,
 } from "./records.ts";
-import { type SearchOptions, type SearchResult, search } from "./search.ts";
+import {
+  type SearchFragment,
+  type SearchOptions,
+  type SearchResult,
+  search,
+  searchFragment,
+} from "./search.ts";
 import {
   copyTree,
   countTree,
@@ -110,6 +116,12 @@ export interface TransactionIndex {
    * the transaction is open; prefer a precomputed `vector` here.
    */
   search(options?: SearchOptions): Promise<readonly SearchResult[]>;
+  /**
+   * Prepare a search for the transaction's own SQL. Run the outer query on
+   * the transaction. As with `search`, prefer a precomputed `vector` over
+   * `semantic` here.
+   */
+  searchFragment(options?: SearchOptions): Promise<SearchFragment>;
   get(id: string): Promise<StoredRecord>;
   getByName(tree: string, name: string): Promise<StoredRecord>;
   patch(
@@ -314,6 +326,35 @@ export class Index implements TransactionIndex {
   async search(options?: SearchOptions): Promise<readonly SearchResult[]> {
     return runIndexOperation(this, "searchgres.search", (span) =>
       search(this, options ?? {}, span),
+    );
+  }
+
+  /**
+   * Prepare a search for your own SQL without running it. Takes the options
+   * of {@link Index.search}, validates them, normalizes the filter, embeds
+   * `semantic` text, and returns `{ hits }`: a lazy postgres.js fragment that
+   * calls the search routine with every argument bound.
+   *
+   * ```ts
+   * const search = await index.searchFragment({ fulltext: "rate limit" });
+   * const rows = await sql`
+   *   select hit.id, hit.score, doc.title
+   *   from ${search.hits} with ordinality as hit
+   *   join app.document doc on doc.id = (hit.meta->>'document_id')::bigint
+   *   order by hit.ordinality
+   * `;
+   * ```
+   *
+   * The outer query is yours: its execution, SQL errors, and instrumentation.
+   * A filter pattern PostgreSQL rejects (`lquery`, `ltxtquery`, `regexp`,
+   * `metaPredicate`) is found only when that query runs, as a raw PostgreSQL
+   * error; `searchFragment` throws `InvalidInputError` just for the options
+   * and filter shape it checks while preparing. The search limit applies
+   * before the outer query's joins and filters.
+   */
+  async searchFragment(options?: SearchOptions): Promise<SearchFragment> {
+    return runIndexOperation(this, "searchgres.search.fragment", (span) =>
+      searchFragment(this, options ?? {}, span),
     );
   }
 

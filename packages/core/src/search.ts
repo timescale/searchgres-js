@@ -197,6 +197,25 @@ export interface SearchResult {
   readonly score: number;
 }
 
+/**
+ * A search prepared for the caller's own SQL, from
+ * {@link Index.searchFragment}. Nothing has been fetched.
+ */
+export interface SearchFragment {
+  /**
+   * A lazy postgres.js fragment, not rows: a call to the index's search
+   * routine with every argument bound. Put it in a `from` clause, give it an
+   * alias, and use it like a table. It returns the routine's raw columns, in
+   * the driver's types: `id`, `content`, `meta`, `tree`, `temporal`, `name`,
+   * `has_embedding`, `version`, `version_hash`, `created_at`, `updated_at`,
+   * and `score`.
+   *
+   * It sits on an object because a postgres.js fragment is thenable: awaiting
+   * one directly would execute it.
+   */
+  readonly hits: postgres.Fragment;
+}
+
 interface SearchRow {
   readonly id: string;
   readonly content: string;
@@ -389,6 +408,47 @@ export async function search(
   options: SearchOptions,
   span: Span,
 ): Promise<readonly SearchResult[]> {
+  const { hits } = await prepareSearch(index, options, span);
+  const { sql } = index;
+  const rows = await runSearch(
+    sql<SearchRow[]>`
+      select id, content, meta, tree, temporal, name, has_embedding,
+             version, version_hash, created_at, updated_at, score
+      from ${hits}
+    `,
+    index.schema,
+  );
+
+  const results = rows.map(mapRow);
+  span.setAttribute("searchgres.result.count", results.length);
+  return results;
+}
+
+/**
+ * Prepare a search for the caller's own SQL without running it: validate the
+ * options, normalize the filter, embed `semantic` text, and build the bound
+ * call to the search routine.
+ */
+export async function searchFragment(
+  index: Index,
+  options: SearchOptions,
+  span: Span,
+): Promise<SearchFragment> {
+  return prepareSearch(index, options, span);
+}
+
+/**
+ * Shared front half of {@link search} and {@link searchFragment}: validate the
+ * options, normalize the filter, embed `semantic` text, and build the call to
+ * the search routine. The fragment is returned inside an object on purpose: a
+ * postgres.js fragment is thenable, so resolving a promise with one would
+ * execute it.
+ */
+async function prepareSearch(
+  index: Index,
+  options: SearchOptions,
+  span: Span,
+): Promise<SearchFragment> {
   if (isRecord(options) && options.filter !== undefined) {
     guardFilterShape(options.filter);
   }
@@ -428,29 +488,23 @@ export async function search(
     vector = JSON.stringify(await embedQuery(index, opts.semantic));
   }
 
-  const rows = hybrid
-    ? await runHybrid(index, opts, filterJson, vector as string)
-    : await runSingle(index, opts, filterJson, vector, ranked);
-
-  const results = rows.map(mapRow);
-  span.setAttribute("searchgres.result.count", results.length);
-  return results;
+  return {
+    hits: hybrid
+      ? hybridCall(index, opts, filterJson, vector as string)
+      : singleCall(index, opts, filterJson, vector, ranked),
+  };
 }
 
-async function runSingle(
+function singleCall(
   index: Index,
   opts: z.output<typeof searchOptionsSchema>,
   filterJson: CanonicalFilter | null,
   vector: string | null,
   ranked: boolean,
-): Promise<readonly SearchRow[]> {
+): postgres.Fragment {
   const { sql } = index;
   const order = opts.order ?? "desc";
-  return runSearch(
-    sql<SearchRow[]>`
-      select id, content, meta, tree, temporal, name, has_embedding,
-             version, version_hash, created_at, updated_at, score
-      from ${sql(index.schema)}.search_records
+  return sql`${sql(index.schema)}.search_records
       ( ${filterParam(index, filterJson)}
       , ${opts.fulltext ?? null}
       , ${vectorParam(index, vector)}
@@ -459,24 +513,17 @@ async function runSingle(
       , ${ranked ? "desc" : order}
       , ${opts.after ?? null}
       , ${opts.before ?? null}
-      )
-    `,
-    index.schema,
-  );
+      )`;
 }
 
-async function runHybrid(
+function hybridCall(
   index: Index,
   opts: z.output<typeof searchOptionsSchema>,
   filterJson: CanonicalFilter | null,
   vector: string,
-): Promise<readonly SearchRow[]> {
+): postgres.Fragment {
   const { sql } = index;
-  return runSearch(
-    sql<SearchRow[]>`
-      select id, content, meta, tree, temporal, name, has_embedding,
-             version, version_hash, created_at, updated_at, score
-      from ${sql(index.schema)}.hybrid_search_records
+  return sql`${sql(index.schema)}.hybrid_search_records
       ( ${filterParam(index, filterJson)}
       , ${opts.fulltext ?? null}
       , ${vectorParam(index, vector)}
@@ -486,10 +533,7 @@ async function runHybrid(
       , ${opts.fulltextWeight ?? null}
       , ${opts.semanticWeight ?? null}
       , ${opts.limit ?? null}
-      )
-    `,
-    index.schema,
-  );
+      )`;
 }
 
 function filterParam(index: Index, filterJson: CanonicalFilter | null) {

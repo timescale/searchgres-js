@@ -257,6 +257,7 @@ test("public index operations emit one domain span with safe useful attributes",
       content: "private patched content",
     });
     await index.search({ filter: { tree: "docs" } });
+    await index.searchFragment({ fulltext: "many" });
     await index.moveTree("docs", "moved", { dryRun: true });
     await index.copyTree("docs", "copied", { dryRun: true });
     await index.deleteTree("docs", { dryRun: true });
@@ -304,6 +305,7 @@ test("public index operations emit one domain span with safe useful attributes",
       "searchgres.record.get_by_name",
       "searchgres.record.patch",
       "searchgres.search",
+      "searchgres.search.fragment",
       "searchgres.tree.move",
       "searchgres.tree.copy",
       "searchgres.tree.delete",
@@ -335,6 +337,16 @@ test("public index operations emit one domain span with safe useful attributes",
 
     const moved = operation("searchgres.tree.move");
     assert.equal(moved?.attributes["searchgres.tree.dry_run"], true);
+
+    const fragment = operation("searchgres.search.fragment");
+    assert.equal(fragment?.attributes["searchgres.search.mode"], "keyword");
+    assert.equal(fragment?.attributes["searchgres.search.has_filter"], false);
+    assert.ok(fragment);
+    assert.equal(
+      sqlChildren(fragment.spanContext().spanId).length,
+      0,
+      "searchFragment must not run SQL",
+    );
 
     const searched = operation("searchgres.search");
     assert.equal(searched?.attributes["searchgres.search.mode"], "filter");

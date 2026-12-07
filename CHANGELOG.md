@@ -19,6 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Compose image cannot automatically upgrade its existing database volume.
   searchgres.js schema migration is not a PostgreSQL major upgrade.
 
+### Added
+
+- Add `index.searchFragment(options)` (also on `index.with(tx)`) to use a
+  search inside your own SQL, for example to join hits with application
+  tables in one statement. It takes the options of `search()`, validates
+  them, normalizes the filter, embeds `semantic` text, and returns
+  `{ hits }`: a lazy postgres.js fragment that calls the search routine with
+  every argument bound. It fetches nothing; the caller owns the outer query.
+  No schema change.
+
 ### Changed
 
 - Add PostgreSQL 19 as a test target. The disposable test database defaults to

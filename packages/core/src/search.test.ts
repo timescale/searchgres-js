@@ -221,3 +221,63 @@ test("rejects an inverted temporal range", async () => {
     },
   });
 });
+
+test("searchFragment validates options like search, before any SQL", async () => {
+  for (const options of [
+    { semantic: "hello", vector: [1, 0, 0, 0] },
+    { fulltext: "hello", order: "asc" },
+    { filter: { regexp: "throttl" } },
+    { limit: 0 },
+    { unknownOption: true },
+  ]) {
+    await assert.rejects(
+      () => fakeIndex().searchFragment(options as never),
+      InvalidInputError,
+    );
+  }
+  await assert.rejects(
+    () => fakeIndex().searchFragment({ vector: [1, 0] }),
+    /dimension/i,
+  );
+});
+
+test("searchFragment returns a lazy fragment and runs nothing", async () => {
+  // A postgres.js fragment is a thenable query object. This stand-in records
+  // whether anything awaits it: searchFragment must hand it back untouched.
+  let executed = 0;
+  const fragment = () => {
+    const query = Promise.resolve([]) as Promise<never[]> & {
+      strings: string[];
+    };
+    query.strings = [""];
+    // biome-ignore lint/suspicious/noThenProperty: models the driver's thenable
+    query.then = (() => {
+      executed++;
+      return Promise.resolve([]);
+    }) as never;
+    return query;
+  };
+  const sql = Object.assign(() => fragment(), {
+    json: (value: unknown) => value,
+  });
+  const index = new Index({
+    sql: sql as never,
+    schema: "sgtest_validation",
+    vectorType: "halfvec",
+    dimensions: 4,
+    vectorIndex: "hnsw",
+    embedding: {} as never,
+    truncate: noTruncation,
+  });
+
+  const search = await index.searchFragment({
+    fulltext: "hello",
+    vector: [1, 0, 0, 0],
+    filter: { tree: "docs" },
+  });
+  assert.deepEqual(Object.keys(search), ["hits"]);
+  assert.ok(
+    Array.isArray((search.hits as unknown as { strings: unknown }).strings),
+  );
+  assert.equal(executed, 0);
+});

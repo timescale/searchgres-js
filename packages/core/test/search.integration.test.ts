@@ -609,3 +609,386 @@ test("the search routines are callable directly from SQL", async () => {
     );
   });
 });
+
+test("searchFragment composes search hits into the caller's own query", async () => {
+  const embedding = mockEmbeddingModel({ fruit: [1, 0, 0, 0] });
+  await withIndex(
+    async (index) => {
+      const schema = sql(index.schema);
+      await sql`
+        create table ${schema}.app_doc
+        ( key text primary key
+        , title text not null
+        , published boolean not null
+        )
+      `;
+      await sql`
+        insert into ${schema}.app_doc (key, title, published)
+        values ('a', 'Dragonfruit guide', true)
+             , ('b', 'Banana guide', true)
+             , ('c', 'Blog post', false)
+      `;
+      const records = await index.upsertMany([
+        {
+          content: "dragonfruit recipe",
+          tree: "docs",
+          meta: { doc: "a" },
+          embedding: [1, 0, 0, 0],
+        },
+        {
+          content: "banana recipe",
+          tree: "docs",
+          meta: { doc: "b" },
+          embedding: [0.9, 0.1, 0, 0],
+        },
+        {
+          content: "dragonfruit recipe elsewhere",
+          tree: "blog",
+          meta: { doc: "c" },
+          embedding: [0.8, 0.2, 0, 0],
+        },
+        // No application row.
+        {
+          content: "dragonfruit orphan",
+          tree: "docs",
+          meta: { doc: "missing" },
+          embedding: [0, 0, 1, 0],
+        },
+      ]);
+
+      // Nothing is fetched until the caller runs its query; the same fragment
+      // can go into more than one.
+      const keyword = await index.searchFragment({
+        fulltext: "dragonfruit",
+        filter: { tree: "docs" },
+      });
+      const inner = await sql<{ title: string; score: number }[]>`
+        select doc.title, hit.score
+        from ${keyword.hits} as hit
+        join ${schema}.app_doc doc on doc.key = hit.meta->>'doc'
+      `;
+      assert.deepEqual(
+        inner.map((r) => r.title),
+        ["Dragonfruit guide"],
+      );
+      assert.ok((inner[0]?.score ?? 0) > 0);
+      const left = await sql<{ content: string; title: string | null }[]>`
+        select hit.content, doc.title
+        from ${keyword.hits} as hit
+        left join ${schema}.app_doc doc on doc.key = hit.meta->>'doc'
+        order by hit.content
+      `;
+      assert.deepEqual(
+        left.map((r) => [r.content, r.title]),
+        [
+          ["dragonfruit orphan", null],
+          ["dragonfruit recipe", "Dragonfruit guide"],
+        ],
+      );
+
+      // The routine's raw columns, in the driver's types.
+      const [raw] = await sql`select * from ${keyword.hits} as hit limit 1`;
+      assert.deepEqual(Object.keys(raw ?? {}).sort(), [
+        "content",
+        "created_at",
+        "has_embedding",
+        "id",
+        "meta",
+        "name",
+        "score",
+        "temporal",
+        "tree",
+        "updated_at",
+        "version",
+        "version_hash",
+      ]);
+      assert.ok(raw?.created_at instanceof Date);
+      assert.equal(typeof raw?.has_embedding, "boolean");
+
+      // Semantic text is embedded when the fragment is prepared; `with
+      // ordinality` carries the ranking through a join and a caller filter.
+      const semantic = await index.searchFragment({ semantic: "fruit" });
+      assert.deepEqual(embedding.calls, ["fruit"]);
+      const ranked = await sql<{ id: string; score: number; title: string }[]>`
+        select hit.id, hit.score, doc.title
+        from ${semantic.hits} with ordinality as hit
+        join ${schema}.app_doc doc on doc.key = hit.meta->>'doc'
+        where doc.published = ${true}
+        order by hit.ordinality
+      `;
+      assert.deepEqual(
+        ranked.map((r) => r.title),
+        ["Dragonfruit guide", "Banana guide"],
+      );
+      assert.deepEqual(embedding.calls, ["fruit"]);
+
+      // Hybrid: the fragment returns what search() returns, in the same order.
+      const options = {
+        fulltext: "dragonfruit",
+        vector: [1, 0, 0, 0],
+        filter: { tree: "docs" },
+        limit: 10,
+      } as const;
+      const direct = await index.search(options);
+      const hybrid = await index.searchFragment(options);
+      const viaFragment = await sql<{ id: string; score: number }[]>`
+        select hit.id, hit.score
+        from ${hybrid.hits} with ordinality as hit
+        order by hit.ordinality
+      `;
+      assert.deepEqual(
+        viaFragment.map((r) => [r.id, r.score]),
+        direct.map((r) => [r.id, r.score]),
+      );
+
+      // The search limit applies before the outer query's joins and filters.
+      const limited = await index.searchFragment({ order: "asc", limit: 1 });
+      const afterLimit = await sql<{ id: string }[]>`
+        select hit.id
+        from ${limited.hits} as hit
+        join ${schema}.app_doc doc on doc.key = hit.meta->>'doc'
+        where doc.key = 'b'
+      `;
+      assert.equal(afterLimit.length, 0);
+      assert.equal(records.length, 4);
+
+      // Filter-only listing; the caller's SQL errors reach the caller raw.
+      const listed = await index.searchFragment({ filter: { tree: "blog" } });
+      const blog = await sql<{ title: string; score: number }[]>`
+        select doc.title, hit.score
+        from ${listed.hits} as hit
+        join ${schema}.app_doc doc on doc.key = hit.meta->>'doc'
+      `;
+      assert.deepEqual(
+        blog.map((r) => [r.title, r.score]),
+        [["Blog post", -1]],
+      );
+      await expectSqlState(
+        () => sql`
+          select hit.id
+          from ${listed.hits} as hit
+          join ${schema}.no_such_table doc on true
+        `,
+        "42P01",
+      );
+
+      // A pattern only PostgreSQL can validate: search() maps the failure to
+      // InvalidInputError, while the fragment is prepared without error and
+      // the caller's query gets the raw PostgreSQL error.
+      const malformed = { filter: { lquery: "docs.**{" } } as const;
+      await assert.rejects(() => index.search(malformed), InvalidInputError);
+      const prepared = await index.searchFragment(malformed);
+      await assert.rejects(
+        () => sql`select hit.id from ${prepared.hits} as hit`,
+        (error: unknown) => {
+          assert.ok(!(error instanceof InvalidInputError));
+          assert.equal((error as { name?: string }).name, "PostgresError");
+          return true;
+        },
+      );
+    },
+    { embedding },
+  );
+});
+
+test("a searchFragment from with(tx) runs inside the caller's transaction", async () => {
+  await withIndex(async (index) => {
+    const schema = sql(index.schema);
+    await sql`create table ${schema}.app_doc (key text primary key, title text not null)`;
+
+    await sql.begin(async (tx) => {
+      const t = index.with(tx);
+      await tx`insert into ${schema}.app_doc (key, title) values ('a', 'Uncommitted')`;
+      await t.upsert({ content: "dragonfruit draft", meta: { doc: "a" } });
+
+      const search = await t.searchFragment({ fulltext: "dragonfruit" });
+      const rows = await tx<{ title: string }[]>`
+        select doc.title
+        from ${search.hits} as hit
+        join ${schema}.app_doc doc on doc.key = hit.meta->>'doc'
+      `;
+      assert.deepEqual(
+        rows.map((r) => r.title),
+        ["Uncommitted"],
+      );
+    });
+  });
+});
+
+// A chat-message source table keyed by (channel_id, ts), where ts is a
+// microsecond timestamptz and the record keeps the source's own decimal epoch
+// string as its name. The join has two columns, one of them through a
+// function, and must tell apart messages in the same millisecond and messages
+// with the same timestamp in different channels.
+test("a searchFragment joins records to a message table on channel and microsecond timestamp", async () => {
+  await withIndex(async (index) => {
+    const schema = sql(index.schema);
+    const message = sql(`${index.schema}.message`);
+    await sql`
+      create function ${schema}.to_timestamptz(_ts text) returns timestamptz
+      language sql immutable strict
+      return (_ts::numeric * interval '1s' + 'epoch'::timestamptz)
+    `;
+    await sql`
+      create table ${message}
+      ( ts timestamptz not null
+      , channel_id text not null
+      , text text
+      , user_id text
+      , thread_ts timestamptz
+      , reactions jsonb
+      )
+    `;
+    await sql`create unique index on ${message} (channel_id, ts desc)`;
+
+    const messages = [
+      // same channel, same millisecond, different microsecond
+      {
+        channel: "C01ABCDEF",
+        ts: "1759436899.929729",
+        user: "U1",
+        thread: null,
+      },
+      {
+        channel: "C01ABCDEF",
+        ts: "1759436899.929730",
+        user: "U2",
+        thread: null,
+      },
+      // same timestamp as the first, different channel
+      {
+        channel: "C02GHIJKL",
+        ts: "1759436899.929729",
+        user: "U3",
+        thread: null,
+      },
+      // a thread reply
+      {
+        channel: "C01ABCDEF",
+        ts: "1759437000.000100",
+        user: "U1",
+        thread: "1759436899.929729",
+      },
+    ].map((m) => ({ ...m, text: `dragonfruit ${m.channel} ${m.ts}` }));
+
+    for (const m of messages) {
+      await sql`
+        insert into ${message} (ts, channel_id, text, user_id, thread_ts, reactions)
+        values
+        ( ${schema}.to_timestamptz(${m.ts})
+        , ${m.channel}
+        , ${m.text}
+        , ${m.user}
+        , ${schema}.to_timestamptz(${m.thread})
+        , '[{"name": "tada", "count": 2}]'::jsonb
+        )
+      `;
+    }
+    await index.upsertMany(
+      messages.map((m) => ({
+        content: m.text,
+        tree: `slack.${m.channel}`,
+        name: m.ts,
+        meta: { channel_id: m.channel, user_id: m.user, thread_ts: m.thread },
+        embedding: [1, 0, 0, 0],
+      })),
+    );
+    // A record whose message row is gone.
+    await index.upsert({
+      content: "dragonfruit deleted message",
+      tree: "slack.C01ABCDEF",
+      name: "1759430000.000001",
+      meta: { channel_id: "C01ABCDEF" },
+      embedding: [1, 0, 0, 0],
+    });
+
+    interface Row {
+      tree: string;
+      name: string;
+      text: string | null;
+      channel_id: string | null;
+      user_id: string | null;
+      ts_text: string | null;
+      thread_ts: Date | null;
+      reactions: { name: string; count: number }[] | null;
+    }
+    const conditions = {
+      // channel from meta
+      meta: sql`
+        m.channel_id = hit.meta->>'channel_id'
+        and m.ts = ${schema}.to_timestamptz(hit.name)
+      `,
+      // channel from the last label of the tree
+      tree: sql`
+        m.channel_id = public.subpath(hit.tree, -1)::text
+        and m.ts = ${schema}.to_timestamptz(hit.name)
+      `,
+    };
+
+    for (const [label, on] of Object.entries(conditions)) {
+      const search = await index.searchFragment({
+        fulltext: "dragonfruit",
+        vector: [1, 0, 0, 0],
+        limit: 10,
+      });
+      const rows = await sql<Row[]>`
+        select hit.tree::text as tree, hit.name, m.text, m.channel_id,
+               m.user_id, m.ts::text as ts_text, m.thread_ts, m.reactions
+        from ${search.hits} with ordinality as hit
+        left join ${message} m on ${on}
+        order by hit.ordinality
+      `;
+
+      // One row per record: the composite key never matches a second message.
+      assert.equal(rows.length, 5, label);
+      for (const m of messages) {
+        const row = rows.find(
+          (r) => r.tree === `slack.${m.channel}` && r.name === m.ts,
+        );
+        assert.equal(row?.text, m.text, label);
+        assert.equal(row?.channel_id, m.channel, label);
+        assert.equal(row?.user_id, m.user, label);
+        // The joined row is the one with the same microseconds.
+        assert.ok(
+          row?.ts_text?.includes(`.${m.ts.split(".")[1]?.replace(/0+$/, "")}`),
+          `${label}: ${row?.ts_text}`,
+        );
+        assert.equal(row?.thread_ts === null, m.thread === null, label);
+        assert.deepEqual(row?.reactions, [{ name: "tada", count: 2 }]);
+      }
+      const orphan = rows.find((r) => r.name === "1759430000.000001");
+      assert.ok(orphan, label);
+      assert.equal(orphan.text, null, label);
+
+      // Scoped to one channel, inner join: only that channel's live messages.
+      const scoped = await index.searchFragment({
+        fulltext: "dragonfruit",
+        filter: { tree: "slack.C01ABCDEF" },
+      });
+      const live = await sql<{ channel_id: string }[]>`
+        select m.channel_id
+        from ${scoped.hits} as hit
+        join ${message} m on ${on}
+      `;
+      assert.equal(live.length, 3, label);
+      assert.ok(live.every((r) => r.channel_id === "C01ABCDEF"));
+    }
+
+    // The join reaches the message table through its unique index.
+    const search = await index.searchFragment({ fulltext: "dragonfruit" });
+    await sql.begin(async (tx) => {
+      await tx`set local enable_seqscan = off`;
+      const plan = await tx<{ "QUERY PLAN": unknown }[]>`
+        explain (format json)
+        select hit.id, m.text
+        from ${search.hits} with ordinality as hit
+        left join ${message} m on ${conditions.meta}
+        order by hit.ordinality
+      `;
+      assert.ok(
+        planUsesIndex(plan[0]?.["QUERY PLAN"], "message_channel_id_ts_idx"),
+        "join did not use the (channel_id, ts) index",
+      );
+    });
+  });
+});

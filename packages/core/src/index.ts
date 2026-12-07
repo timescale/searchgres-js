@@ -48,6 +48,7 @@ export type {
 } from "./records.ts";
 export type {
   Filter,
+  SearchFragment,
   SearchOptions,
   SearchResult,
   TemporalRange,
