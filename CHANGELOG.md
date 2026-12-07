@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Upgrade notes
+
+- **Breaking:** PostgreSQL 18 and 19 now require pgvector 0.8.7 or newer and
+  pg_textsearch 1.6.1 or newer. Existing extensions are not automatically
+  upgraded. For pg_textsearch 1.4 to 1.6, some affected BM25 indexes need a
+  rebuild, and older replicas or rollback binaries may not read upgraded index
+  formats. Follow the [upstream upgrade guide](https://github.com/timescale/pg_textsearch/blob/v1.6.1/UPGRADING.md)
+  before replacing the library.
+- PostgreSQL major upgrades require a separate data migration plan; changing
+  the Compose image cannot automatically upgrade its existing database volume.
+  searchgres.js schema migration is not a PostgreSQL major upgrade.
+
+### Changed
+
+- Add PostgreSQL 19 as a test target. The disposable test database defaults to
+  PostgreSQL 18; set `SEARCHGRES_TEST_PG_MAJOR=19` to select 19. The Compose
+  evaluation stack remains on PostgreSQL 18 with the upgraded extension minimums.
+  `pg_vectorsearch` remains experimental.
+
 ## [0.4.0] - 2026-11-09
 
 ### Upgrade notes

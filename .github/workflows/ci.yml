@@ -55,11 +55,15 @@ jobs:
       - run: ./bun run test:unit
 
   test-db:
-    name: Database integration tests
+    name: Database integration tests (PostgreSQL ${{ matrix.pg }})
     runs-on: ubuntu-latest
     needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        pg: [18, 19]
     env:
-      TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:5432/postgres
+      SEARCHGRES_TEST_PG_MAJOR: ${{ matrix.pg }}
     steps:
       - uses: actions/checkout@v5
         with:

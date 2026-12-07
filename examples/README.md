@@ -13,8 +13,8 @@ optional CLI/MCP binary, so the application/library boundary is visible.
 
 All examples expect:
 
-- PostgreSQL 18 with `vector`, `pg_textsearch`, and `ltree` available in
-  `public`;
+- PostgreSQL 18 or 19 with `vector` 0.8.7 or newer, `pg_textsearch` 1.6.1 or
+  newer, and `ltree` available in `public`;
 - `pg_textsearch` in `shared_preload_libraries`;
 - `DATABASE_URL` and `OPENAI_API_KEY` in the environment;
 - an index whose dimensions match `text-embedding-3-small`.

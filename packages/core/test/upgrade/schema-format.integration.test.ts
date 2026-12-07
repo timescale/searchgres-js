@@ -114,6 +114,24 @@ test("catalog deparsing is independent of caller GUCs and leaves them unchanged"
   }
 });
 
+test("catalog detects real column option changes", async () => {
+  const schema = randomTestSchema();
+  try {
+    await createIndex(sql, schema, { dimensions: 4 });
+    const expected = await schemaCatalog(sql, schema);
+    await sql`alter table ${sql(schema)}.version alter column version set (n_distinct = 0.5)`;
+    const changed = await schemaCatalog(sql, schema);
+    assert.notDeepEqual(changed.columns, expected.columns);
+    await sql`alter table ${sql(schema)}.version alter column version reset (n_distinct)`;
+    assert.deepEqual(
+      (await schemaCatalog(sql, schema)).columns,
+      expected.columns,
+    );
+  } finally {
+    await dropTestSchema(sql, schema);
+  }
+});
+
 test("catalog retains exact function whitespace and detects extra helper objects", async () => {
   const schema = randomTestSchema();
   try {

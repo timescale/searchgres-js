@@ -26,8 +26,9 @@ import {
 
 Installs or verifies the required PostgreSQL extensions (`vector`,
 `pg_textsearch`, `ltree`, and `pg_vectorsearch` when `vectorIndex: "prism"`) in
-`public` under a database-wide advisory lock. Accepts `vectorIndex`,
-`lockTimeoutMs`, and `transactionTimeoutMs`.
+`public` under a database-wide advisory lock. Existing extensions are verified,
+not upgraded. Accepts `vectorIndex`, `lockTimeoutMs`, and
+`transactionTimeoutMs`. See [extension upgrade notes](../installation.md#upgrading-existing-databases).
 
 ```ts
 await ensureExtensions(sql);
