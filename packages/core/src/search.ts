@@ -156,6 +156,12 @@ const joinSchema = z.strictObject({
         .refine(
           (name) => !RESERVED_RESULT_KEYS.has(name),
           "a joined column may not share a name with a search result field",
+        )
+        // postgres.js 3 assigns row fields with `row[name] = value`, so a
+        // `__proto__` column sets the row's prototype instead of a field.
+        .refine(
+          (name) => name !== "__proto__",
+          "a joined column may not be named __proto__",
         ),
     )
     .min(1)
@@ -730,7 +736,7 @@ function mapJoinedRow(
   row: SearchRow,
   columns: readonly string[],
 ): SearchResult {
-  const joined: Record<string, unknown> = {};
+  const joined: Record<string, unknown> = Object.create(null);
   for (const column of columns) {
     joined[column] = (row as unknown as Record<string, unknown>)[column];
   }

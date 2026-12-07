@@ -296,3 +296,10 @@ test("rejects a joined column named like a search result field", async () => {
     );
   }
 });
+
+test("rejects a joined column named __proto__", async () => {
+  await rejectsJoin(
+    { table: "app.doc", on, columns: ["title", "__proto__"] },
+    /join\.columns\.1: a joined column may not be named __proto__/,
+  );
+});
