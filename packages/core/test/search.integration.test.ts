@@ -818,6 +818,29 @@ test("a join returns one row per matching joined row and quotes its identifiers"
   });
 });
 
+test("a join condition may end in a -- line comment", async () => {
+  await withIndex(async (index) => {
+    const table = `${index.schema}.app_doc`;
+    await sql`create table ${sql(table)} (key text primary key, title text not null)`;
+    await sql`insert into ${sql(table)} (key, title) values ('a', 'Apple')`;
+    await index.upsert({ content: "dragonfruit", name: "a" });
+
+    const hits = await index.searchWithJoin<{ title: string }>(
+      { fulltext: "dragonfruit" },
+      {
+        table,
+        on: sql`joined.key = hit.name -- match by name`,
+        type: "inner",
+        columns: ["title"],
+      },
+    );
+    assert.deepEqual(
+      hits.map((r) => r.title),
+      ["Apple"],
+    );
+  });
+});
+
 test("a join runs inside the caller's transaction through with(tx)", async () => {
   await withIndex(async (index) => {
     const table = `${index.schema}.app_doc`;

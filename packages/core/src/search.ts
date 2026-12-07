@@ -540,7 +540,8 @@ export async function searchWithJoin(
   const { sql } = index;
   // `with ordinality` numbers the routine's rows in the order it returns them,
   // so the ranking survives the join. The routines are plpgsql, so there is no
-  // inlining for it to prevent.
+  // inlining for it to prevent. The `on` fragment sits on its own line, so a
+  // trailing `--` comment in it cannot swallow the closing parenthesis.
   const rows = await runSearch(
     sql<SearchRow[]>`
       select hit.id, hit.content, hit.meta, hit.tree, hit.temporal,
@@ -549,7 +550,9 @@ export async function searchWithJoin(
              ${joinedColumns(index, columns)}
       from ${call} with ordinality as hit
       ${type === "inner" ? sql`inner join` : sql`left join`}
-        ${sql(table)} as joined on (${on})
+        ${sql(table)} as joined on (
+          ${on}
+        )
       order by hit.ordinality
     `,
     index.schema,
