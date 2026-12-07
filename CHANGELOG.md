@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `index.searchSource(options)` (also on `index.with(tx)`) to join search
+  hits with other tables in one statement. It takes the same options as
+  `search()`, validates them, embeds `semantic` text, and returns `{ from }`, a
+  postgres.js fragment for the `from` clause of the caller's own query. It
+  runs no search itself. No schema change.
+
 ## [0.4.0] - 2026-11-09
 
 ### Upgrade notes

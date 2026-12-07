@@ -383,12 +383,66 @@ function rangeLiteral(range: TemporalRange): string {
 // execution
 // ---------------------------------------------------------------------------
 
+/**
+ * A search prepared for use inside a caller's own query, from
+ * {@link Index.searchSource}.
+ */
+export interface SearchSource {
+  /**
+   * A postgres.js fragment for a `from` clause: a call to the index's search
+   * routine with every argument bound. Give it an alias and join it like a
+   * table. It returns the columns `id`, `content`, `meta`, `tree`, `temporal`,
+   * `name`, `has_embedding`, `version`, `version_hash`, `created_at`,
+   * `updated_at`, and `score`.
+   */
+  readonly from: postgres.Fragment;
+}
+
 /** Run a search against the index, embedding `semantic` text when needed. */
 export async function search(
   index: Index,
   options: SearchOptions,
   span: Span,
 ): Promise<readonly SearchResult[]> {
+  const source = await prepareSearch(index, options, span);
+  const { sql } = index;
+  const rows = await runSearch(
+    sql<SearchRow[]>`
+      select id, content, meta, tree, temporal, name, has_embedding,
+             version, version_hash, created_at, updated_at, score
+      from ${source.from}
+    `,
+    index.schema,
+  );
+
+  const results = rows.map(mapRow);
+  span.setAttribute("searchgres.result.count", results.length);
+  return results;
+}
+
+/**
+ * Validate the options, embed `semantic` text when needed, and return the
+ * search as a `from`-clause fragment without running it.
+ */
+export async function searchSource(
+  index: Index,
+  options: SearchOptions,
+  span: Span,
+): Promise<SearchSource> {
+  return prepareSearch(index, options, span);
+}
+
+/**
+ * Shared front half of {@link search} and {@link searchSource}: everything up
+ * to, but not including, the round trip that runs the search routine. The
+ * fragment is returned inside an object on purpose: a postgres.js fragment is
+ * thenable, so resolving a promise with one would execute it.
+ */
+async function prepareSearch(
+  index: Index,
+  options: SearchOptions,
+  span: Span,
+): Promise<SearchSource> {
   if (isRecord(options) && options.filter !== undefined) {
     guardFilterShape(options.filter);
   }
@@ -428,29 +482,23 @@ export async function search(
     vector = JSON.stringify(await embedQuery(index, opts.semantic));
   }
 
-  const rows = hybrid
-    ? await runHybrid(index, opts, filterJson, vector as string)
-    : await runSingle(index, opts, filterJson, vector, ranked);
-
-  const results = rows.map(mapRow);
-  span.setAttribute("searchgres.result.count", results.length);
-  return results;
+  return {
+    from: hybrid
+      ? hybridCall(index, opts, filterJson, vector as string)
+      : singleCall(index, opts, filterJson, vector, ranked),
+  };
 }
 
-async function runSingle(
+function singleCall(
   index: Index,
   opts: z.output<typeof searchOptionsSchema>,
   filterJson: CanonicalFilter | null,
   vector: string | null,
   ranked: boolean,
-): Promise<readonly SearchRow[]> {
+): postgres.Fragment {
   const { sql } = index;
   const order = opts.order ?? "desc";
-  return runSearch(
-    sql<SearchRow[]>`
-      select id, content, meta, tree, temporal, name, has_embedding,
-             version, version_hash, created_at, updated_at, score
-      from ${sql(index.schema)}.search_records
+  return sql`${sql(index.schema)}.search_records
       ( ${filterParam(index, filterJson)}
       , ${opts.fulltext ?? null}
       , ${vectorParam(index, vector)}
@@ -459,24 +507,17 @@ async function runSingle(
       , ${ranked ? "desc" : order}
       , ${opts.after ?? null}
       , ${opts.before ?? null}
-      )
-    `,
-    index.schema,
-  );
+      )`;
 }
 
-async function runHybrid(
+function hybridCall(
   index: Index,
   opts: z.output<typeof searchOptionsSchema>,
   filterJson: CanonicalFilter | null,
   vector: string,
-): Promise<readonly SearchRow[]> {
+): postgres.Fragment {
   const { sql } = index;
-  return runSearch(
-    sql<SearchRow[]>`
-      select id, content, meta, tree, temporal, name, has_embedding,
-             version, version_hash, created_at, updated_at, score
-      from ${sql(index.schema)}.hybrid_search_records
+  return sql`${sql(index.schema)}.hybrid_search_records
       ( ${filterParam(index, filterJson)}
       , ${opts.fulltext ?? null}
       , ${vectorParam(index, vector)}
@@ -486,10 +527,7 @@ async function runHybrid(
       , ${opts.fulltextWeight ?? null}
       , ${opts.semanticWeight ?? null}
       , ${opts.limit ?? null}
-      )
-    `,
-    index.schema,
-  );
+      )`;
 }
 
 function filterParam(index: Index, filterJson: CanonicalFilter | null) {

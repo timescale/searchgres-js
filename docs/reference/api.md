@@ -249,6 +249,19 @@ type Filter =
   | { regexp: string };
 ```
 
+`searchSource(options?) → Promise<SearchSource>` takes the same options and
+runs no search. It validates them, embeds `semantic` text, and returns
+`{ from }`, a postgres.js fragment for the `from` clause of your own query, so
+hits can be joined with other tables in one statement. See
+[Join hits with your own tables](../guides/search.md#join-hits-with-your-own-tables).
+
+```ts
+type SearchSource = {
+  from: postgres.Fragment; // id, content, meta, tree, temporal, name, has_embedding,
+                           // version, version_hash, created_at, updated_at, score
+};
+```
+
 Search option contracts:
 
 | Option | Contract |

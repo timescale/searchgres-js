@@ -151,6 +151,10 @@ through:
 - `AFTER INSERT OR UPDATE` triggers on source tables;
 - change-data-capture consumers or job queues.
 
+To read source rows back with search hits, keep the source key in `meta` or
+`name` and join in one statement with
+[`searchSource()`](../guides/search.md#join-hits-with-your-own-tables).
+
 The searchgres.js record trigger populates the embedding queue whenever an inserted
 or changed record needs a vector, including records written through direct SQL.
 This allows a database-native indexing pipeline without putting provider

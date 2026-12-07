@@ -219,5 +219,48 @@ with a ranking arm is rejected — ranked results are top-k, not a paginated fee
 `after` and `before` are mutually exclusive UUIDv7 record-id cursors. `order`
 defaults to `"desc"`.
 
+## Join hits with your own tables
+
+`search()` returns records. When the rest of each row lives in another table,
+`searchSource()` lets one statement search and join. It takes the same options
+as `search()`, validates them, embeds `semantic` text, and returns a fragment
+for the `from` clause of your own postgres.js query instead of running the
+search:
+
+```ts
+const hits = await index.searchSource({
+  semantic: userQuestion,
+  fulltext: userQuestion,
+  filter: { tree: "docs.api" },
+  limit: 20,
+});
+
+const rows = await sql`
+  select d.title, d.url, s.content, s.score
+  from ${hits.from} as s
+  join app.document d on d.id = (s.meta->>'document_id')::bigint
+  order by s.score desc
+`;
+```
+
+The fragment is a call to the index's search routine with every argument
+bound. It returns these columns: `id`, `content`, `meta`, `tree`, `temporal`,
+`name`, `has_embedding`, `version`, `version_hash`, `created_at`, `updated_at`,
+and `score`.
+
+- **Order the outer query.** A join does not keep the routine's row order. Use
+  `order by s.score desc` for a ranked search and `order by s.id` for a
+  filter-only listing.
+- **`limit` applies before the join.** The routine returns its top `limit`
+  hits, then your join and `where` clause run. An inner join or a predicate on
+  the joined table can leave fewer rows. Raise `limit` if you need a set
+  number after the join.
+- **Use the same `sql`.** Run the query on the pool the index was opened with,
+  or call `index.with(tx).searchSource()` and run it on `tx`.
+- **The query is yours.** Rows keep the snake_case column names above, and a
+  pattern PostgreSQL rejects (`lquery`, `ltxtquery`, `regexp`,
+  `metaPredicate`) raises a raw PostgreSQL error rather than
+  `InvalidInputError`.
+
 Next: [Build a RAG retriever](rag.md) or
 [Manage records and trees](records-and-trees.md).

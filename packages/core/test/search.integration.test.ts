@@ -6,6 +6,7 @@ import { createIndex } from "../src/create-index.ts";
 import { ensureExtensions } from "../src/db/extensions.ts";
 import { InvalidInputError } from "../src/errors.ts";
 import { type Index, openIndex } from "../src/open-index.ts";
+import type { SearchSource } from "../src/search.ts";
 import { truncateCharacters } from "../src/truncate.ts";
 import { expectSqlState } from "./support/assert.ts";
 import { connect, dropTestSchema, randomTestSchema } from "./support/db.ts";
@@ -607,5 +608,136 @@ test("the search routines are callable directly from SQL", async () => {
       `,
       "22023",
     );
+  });
+});
+
+test("searchSource joins search hits with an application table in one statement", async () => {
+  const embedding = mockEmbeddingModel({ fruit: [1, 0, 0, 0] });
+  await withIndex(
+    async (index) => {
+      const schema = sql(index.schema);
+      await sql`create table ${schema}.app_doc (key text primary key, title text not null)`;
+      await sql`
+        insert into ${schema}.app_doc (key, title)
+        values ('a', 'Dragonfruit guide'), ('b', 'Banana guide'), ('c', 'Blog post')
+      `;
+      await index.upsertMany([
+        {
+          content: "dragonfruit recipe",
+          tree: "docs",
+          meta: { doc: "a" },
+          embedding: [1, 0, 0, 0],
+        },
+        {
+          content: "banana recipe",
+          tree: "docs",
+          meta: { doc: "b" },
+          embedding: [0.9, 0.1, 0, 0],
+        },
+        {
+          content: "dragonfruit recipe elsewhere",
+          tree: "blog",
+          meta: { doc: "c" },
+          embedding: [1, 0, 0, 0],
+        },
+        // A hit with no matching application row drops out of the inner join.
+        {
+          content: "dragonfruit orphan",
+          tree: "docs",
+          meta: { doc: "missing" },
+          embedding: [0, 0, 1, 0],
+        },
+      ]);
+
+      interface Joined {
+        title: string;
+        content: string;
+        score: number;
+      }
+      const joined = (source: SearchSource) => sql<Joined[]>`
+        select d.title, s.content, s.score
+        from ${source.from} as s
+        join ${schema}.app_doc d on d.key = s.meta->>'doc'
+        order by s.score desc, d.key
+      `;
+
+      // keyword
+      const keyword = await joined(
+        await index.searchSource({
+          fulltext: "dragonfruit",
+          filter: { tree: "docs" },
+        }),
+      );
+      assert.deepEqual(
+        keyword.map((r) => r.title),
+        ["Dragonfruit guide"],
+      );
+      assert.ok((keyword[0]?.score ?? 0) > 0);
+
+      // semantic text is embedded before the fragment is returned
+      const semantic = await joined(
+        await index.searchSource({ semantic: "fruit", limit: 2 }),
+      );
+      assert.deepEqual(embedding.calls, ["fruit"]);
+      assert.equal(semantic.length, 2);
+      assert.ok(semantic.every((r) => r.content.startsWith("dragonfruit")));
+
+      // hybrid, scoped by a filter: same rows and scores as search()
+      const options = {
+        fulltext: "dragonfruit",
+        vector: [1, 0, 0, 0],
+        filter: { tree: "docs" },
+        limit: 10,
+      } as const;
+      const direct = await index.search(options);
+      const hybrid = await sql<
+        { id: string; score: number; title: string | null }[]
+      >`
+        select s.id, s.score, d.title
+        from ${(await index.searchSource(options)).from} as s
+        left join ${schema}.app_doc d on d.key = s.meta->>'doc'
+        order by s.score desc, s.id
+      `;
+      assert.deepEqual(
+        hybrid.map((r) => [r.id, r.score]).sort(),
+        direct.map((r) => [r.id, r.score]).sort(),
+      );
+      assert.equal(hybrid[0]?.title, "Dragonfruit guide");
+      assert.ok(hybrid.some((r) => r.title === null));
+
+      // filter-only listing
+      const listed = await joined(
+        await index.searchSource({ filter: { tree: "blog" } }),
+      );
+      assert.deepEqual(
+        listed.map((r) => [r.title, r.score]),
+        [["Blog post", -1]],
+      );
+    },
+    { embedding },
+  );
+});
+
+test("searchSource from with(tx) joins inside the caller's transaction", async () => {
+  await withIndex(async (index) => {
+    const schema = sql(index.schema);
+    await sql`create table ${schema}.app_doc (key text primary key, title text not null)`;
+
+    await sql.begin(async (tx) => {
+      const t = index.with(tx);
+      await tx`insert into ${schema}.app_doc (key, title) values ('a', 'Uncommitted')`;
+      await t.upsert({ content: "dragonfruit draft", meta: { doc: "a" } });
+
+      const hits = await t.searchSource({ fulltext: "dragonfruit" });
+      const rows = await tx<{ title: string }[]>`
+        select d.title
+        from ${hits.from} as s
+        join ${schema}.app_doc d on d.key = s.meta->>'doc'
+      `;
+      assert.deepEqual(
+        rows.map((r) => r.title),
+        ["Uncommitted"],
+      );
+    });
   });
 });

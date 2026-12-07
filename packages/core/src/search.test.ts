@@ -221,3 +221,17 @@ test("rejects an inverted temporal range", async () => {
     },
   });
 });
+
+test("searchSource validates options like search, before any SQL", async () => {
+  for (const options of [
+    { semantic: "hello", vector: [1, 0, 0, 0] },
+    { fulltext: "hello", order: "asc" },
+    { filter: { regexp: "throttl" } },
+    { limit: 0 },
+  ]) {
+    await assert.rejects(
+      () => fakeIndex().searchSource(options as never),
+      InvalidInputError,
+    );
+  }
+});

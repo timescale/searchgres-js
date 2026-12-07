@@ -50,6 +50,7 @@ export type {
   Filter,
   SearchOptions,
   SearchResult,
+  SearchSource,
   TemporalRange,
   Timestamp,
 } from "./search.ts";

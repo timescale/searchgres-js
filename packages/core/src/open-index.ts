@@ -54,7 +54,13 @@ import {
   reindexVectorIndex,
   type StoredRecord,
 } from "./records.ts";
-import { type SearchOptions, type SearchResult, search } from "./search.ts";
+import {
+  type SearchOptions,
+  type SearchResult,
+  type SearchSource,
+  search,
+  searchSource,
+} from "./search.ts";
 import {
   copyTree,
   countTree,
@@ -110,6 +116,12 @@ export interface TransactionIndex {
    * the transaction is open; prefer a precomputed `vector` here.
    */
   search(options?: SearchOptions): Promise<readonly SearchResult[]>;
+  /**
+   * Prepare a search as a `from`-clause fragment for the transaction's own
+   * queries. `semantic` embeds through the model while the transaction is
+   * open; prefer a precomputed `vector` here.
+   */
+  searchSource(options?: SearchOptions): Promise<SearchSource>;
   get(id: string): Promise<StoredRecord>;
   getByName(tree: string, name: string): Promise<StoredRecord>;
   patch(
@@ -314,6 +326,32 @@ export class Index implements TransactionIndex {
   async search(options?: SearchOptions): Promise<readonly SearchResult[]> {
     return runIndexOperation(this, "searchgres.search", (span) =>
       search(this, options ?? {}, span),
+    );
+  }
+
+  /**
+   * Prepare a search without running it, to join its hits with other tables in
+   * one statement. Takes the same options as {@link Index.search}, validates
+   * them, embeds `semantic` text, and returns a fragment for the `from` clause
+   * of a query on the same `sql`:
+   *
+   * ```ts
+   * const hits = await index.searchSource({ fulltext: "rate limit" });
+   * const rows = await sql`
+   *   select d.title, s.score
+   *   from ${hits.from} as s
+   *   join app.document d on d.id = (s.meta->>'document_id')::bigint
+   *   order by s.score desc
+   * `;
+   * ```
+   *
+   * Row order is not kept through a join, so order the outer query. The query
+   * is the caller's: it returns the routine's snake_case columns and raises
+   * raw PostgreSQL errors.
+   */
+  async searchSource(options?: SearchOptions): Promise<SearchSource> {
+    return runIndexOperation(this, "searchgres.search.source", (span) =>
+      searchSource(this, options ?? {}, span),
     );
   }
 
