@@ -297,6 +297,77 @@ test("rejects a joined column named like a search result field", async () => {
   }
 });
 
+test("an invalid join is rejected before the semantic text is embedded", async () => {
+  // Records every use of the embedding model: a semantic search reaches it
+  // only after validation, so an invalid join must leave it untouched.
+  const used: PropertyKey[] = [];
+  const embedding = new Proxy(
+    {},
+    {
+      get(_target, key) {
+        used.push(key);
+        return () => Promise.reject(new Error("embedding model was used"));
+      },
+    },
+  );
+  const index = new Index({
+    sql: (() => {
+      throw new Error("sql should not be called for invalid input");
+    }) as never,
+    schema: "sgtest_validation",
+    vectorType: "halfvec",
+    dimensions: 4,
+    vectorIndex: "hnsw",
+    embedding: embedding as never,
+    truncate: noTruncation,
+  });
+  await assert.rejects(
+    () =>
+      index.searchWithJoin({ semantic: "hello" }, {
+        table: "app.doc",
+        on,
+        columns: ["id"],
+      } as never),
+    InvalidInputError,
+  );
+  assert.deepEqual(used, []);
+});
+
+test("a join selects at most 100 columns", async () => {
+  const columns = (count: number) =>
+    Array.from({ length: count }, (_, i) => `c${i}`);
+  await rejectsJoin(
+    { table: "app.doc", on, columns: columns(101) },
+    /join\.columns: Too big: expected array to have <=100 items/,
+  );
+  // 100 columns pass validation and reach the (fake, throwing) sql.
+  await assert.rejects(
+    () =>
+      fakeIndex().searchWithJoin({}, {
+        table: "app.doc",
+        on,
+        columns: columns(100),
+      } as never),
+    /sql should not be called/,
+  );
+});
+
+test("a join type is left or inner", async () => {
+  for (const type of ["right", "full", "cross", ""]) {
+    await rejectsJoin(
+      { table: "app.doc", on, type, columns: ["title"] },
+      /join\.type: Invalid option/,
+    );
+  }
+});
+
+test("a join rejects unknown keys", async () => {
+  await rejectsJoin(
+    { table: "app.doc", on, columns: ["title"], where: "true" },
+    /join: Unrecognized key: "where"/,
+  );
+});
+
 test("rejects a joined column named __proto__", async () => {
   await rejectsJoin(
     { table: "app.doc", on, columns: ["title", "__proto__"] },
