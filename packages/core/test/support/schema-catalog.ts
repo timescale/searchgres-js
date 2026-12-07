@@ -28,6 +28,15 @@ export const SCHEMA_FORMAT_CASES = [
 
 export const CATALOG_SCHEMA_TOKEN = "__searchgres_schema__";
 
+export function normalizeColumnOptions(
+  options: string[] | null,
+): string[] | null {
+  const retained = options?.filter(
+    (option) => !option.startsWith("pg_attver="),
+  );
+  return retained?.length ? retained : null;
+}
+
 export interface CatalogFixture {
   readonly config: IndexConfig;
   readonly catalog: Record<string, unknown>;
@@ -55,8 +64,9 @@ export async function catalogEnvironment(sql: Sql): Promise<unknown> {
  * No row data is read except the immutable version marker. In particular there
  * are no timestamps, sequence values, owner/ACL names, statistics or OIDs.
  *
- * Keep function definitions and source verbatim, including whitespace. The ONLY
- * replacement is this concrete, randomly generated test schema's spelling.
+ * Keep function definitions and source verbatim, including whitespace. Replace
+ * only the concrete test schema's spelling. Omit the internal pg_attver column
+ * option and normalize empty options to null.
  * Internal FK trigger names contain OIDs; omit those names/definitions, but keep
  * their full stable event/function/constraint metadata and multiplicity.
  */
@@ -78,10 +88,9 @@ export async function schemaCatalog(
     const [server] = await tx`
       select pg_catalog.current_setting('server_version_num')::integer / 10000 as major
     `;
-    assert.equal(
-      server?.major,
-      18,
-      "format-2 catalog fixtures require PostgreSQL 18",
+    assert.ok(
+      server?.major === 18 || server?.major === 19,
+      "format-2 catalog fixtures require PostgreSQL 18 or 19",
     );
 
     const namespace = await tx`
@@ -305,7 +314,10 @@ export async function schemaCatalog(
       namespace: Array.from(namespace),
       versions: Array.from(versions),
       relations: Array.from(relations),
-      columns: Array.from(columns),
+      columns: Array.from(columns, (column) => ({
+        ...column,
+        options: normalizeColumnOptions(column.options),
+      })),
       constraints: Array.from(constraints),
       indexes: Array.from(indexes),
       functions: Array.from(functions),

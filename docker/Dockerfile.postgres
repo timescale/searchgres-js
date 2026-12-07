@@ -1,4 +1,4 @@
-# PostgreSQL 18 for searchgres development and testing.
+# PostgreSQL for searchgres development and testing (18 by default).
 #
 # Bundles the extensions searchgres uses:
 #   - pgvector        vector / halfvec columns + HNSW index   (from the base image)
@@ -10,8 +10,8 @@
 #   docker build -t searchgres-postgres -f docker/Dockerfile.postgres docker/
 
 ARG PG_MAJOR=18
-ARG PGVECTOR_VERSION=0.8.6
-ARG PG_TEXTSEARCH_VERSION=1.4.0
+ARG PGVECTOR_VERSION=0.8.7
+ARG PG_TEXTSEARCH_VERSION=1.6.1
 ARG PG_VECTORSEARCH_VERSION=0.1.0
 ARG PG_VECTORSEARCH_SHA256=2224512b1fc591e9d9d80744ecce76561e715d9846dc8b09874e887dfc7827f4
 

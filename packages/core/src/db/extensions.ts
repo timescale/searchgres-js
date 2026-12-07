@@ -28,8 +28,8 @@ export interface ExtensionRequirement {
  * `public` placement without running `CREATE EXTENSION`.
  */
 export const REQUIRED_EXTENSIONS: readonly ExtensionRequirement[] = [
-  { name: "vector", minimumVersion: "0.8.0" },
-  { name: "pg_textsearch", minimumVersion: "1.4.0" },
+  { name: "vector", minimumVersion: "0.8.7" },
+  { name: "pg_textsearch", minimumVersion: "1.6.1" },
   { name: "ltree", minimumVersion: "1.3.0" },
 ];
 

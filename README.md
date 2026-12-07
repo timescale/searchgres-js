@@ -178,16 +178,17 @@ models, agent behavior, samples, and metrics also affect end-to-end scores.
 
 ## Requirements
 
-- **PostgreSQL 18** with these extensions installed in `public`:
-  [`pgvector`](https://github.com/pgvector/pgvector),
-  [`pg_textsearch`](https://github.com/timescale/pg_textsearch), and `ltree`.
-  `pg_textsearch` must be included in `shared_preload_libraries`.
+- **PostgreSQL 18 or 19** with these extensions installed in `public`:
+  [`pgvector`](https://github.com/pgvector/pgvector) 0.8.7 or newer,
+  [`pg_textsearch`](https://github.com/timescale/pg_textsearch) 1.6.1 or newer,
+  and `ltree`. `pg_textsearch` must be in `shared_preload_libraries`.
 - **Node ≥ 22** or **Bun ≥ 1.4**.
 
 `ensureExtensions()` installs missing extensions into `public` when its database
-role has the necessary privileges; `createIndex()` verifies they are installed.
-The repository includes a PostgreSQL Dockerfile with the
-extensions configured. See **[Install searchgres.js](https://github.com/timescale/searchgres-js/blob/main/docs/installation.md)**.
+role has the necessary privileges; it does not upgrade existing extensions.
+`createIndex()` verifies the installed versions. The repository includes a
+PostgreSQL Dockerfile that defaults to version 18. See
+**[Install searchgres.js](https://github.com/timescale/searchgres-js/blob/main/docs/installation.md)**.
 
 ## Reference implementations
 

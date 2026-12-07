@@ -31,7 +31,12 @@ after(async () => {
   await sql.end();
 });
 
-test("definition fragments round-trip quotes and backslashes under either string setting", async () => {
+test("definition fragments round-trip quotes and backslashes under supported string settings", async () => {
+  const [server] = await sql`
+    select pg_catalog.current_setting('server_version_num')::integer as version
+  `;
+  assert.ok(server);
+  const settings = server.version < 190000 ? ["on", "off"] : ["on"];
   const value = "it's \\ SQL {{schema_ident}} 雪";
   const identifier = 'a.b"c';
   const query = renderSql(
@@ -41,7 +46,7 @@ test("definition fragments round-trip quotes and backslashes under either string
       text_config_literal: sqlLiteral(value),
     },
   );
-  for (const setting of ["on", "off"]) {
+  for (const setting of settings) {
     await sql.begin(async (tx) => {
       await tx`select pg_catalog.set_config('standard_conforming_strings', ${setting}, true)`;
       const [row] = await tx.unsafe(query);
